@@ -362,6 +362,15 @@ await test('BoundedUtf8Buffer caps unread TTY bytes, preserves UTF-8 boundaries,
   assert.ok(Buffer.byteLength(overflow.text, 'utf8') <= 12)
   assert.ok(overflow.text.endsWith('世界!'))
   assert.deepEqual(buf.read(), { text: '', lossy: false })
+
+  // Cross-poll multi-byte UTF-8 sequences (3-byte '你' and 4-byte '😀') must not emit U+FFFD.
+  const streamBuf = new plugin.BoundedUtf8Buffer(64)
+  streamBuf.push(Uint8Array.of(0xe4, 0xbd))
+  assert.deepEqual(streamBuf.read(), { text: '', lossy: false })
+  streamBuf.push(Uint8Array.of(0xa0, 0xf0, 0x9f))
+  assert.deepEqual(streamBuf.read(), { text: '你', lossy: false })
+  streamBuf.push(Uint8Array.of(0x98, 0x80))
+  assert.deepEqual(streamBuf.read(), { text: '😀', lossy: false })
 })
 
 await test('read-only sandbox confines exec_command without FullLanguage .NET calls', { timeout: 30_000 }, async t => {

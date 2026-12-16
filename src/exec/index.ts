@@ -1,6 +1,7 @@
 import { constants as osConstants } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { finished } from 'node:stream/promises'
+import { StringDecoder } from 'node:string_decoder'
 import { isRecord } from '../guards.ts'
 import { formatExecOutput, generateChunkId, resolveMaxTokens, truncateOutput } from './output.ts'
 import { createSandboxController } from './sandbox.ts'
@@ -94,6 +95,7 @@ export class BoundedUtf8Buffer {
   #chunks: Buffer[] = []
   #bytes = 0
   #lossy = false
+  #decoder = new StringDecoder('utf8')
   readonly #maxBytes: number
 
   constructor(maxBytes = STDOUT_MAX_BYTES) {
@@ -101,12 +103,23 @@ export class BoundedUtf8Buffer {
   }
 
   push(chunk: string | Uint8Array): void {
-    const buf = typeof chunk === 'string'
-      ? Buffer.from(chunk, 'utf8')
-      : Buffer.isBuffer(chunk)
-        ? chunk
-        : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-    if (buf.length === 0) return
+    const text = typeof chunk === 'string'
+      ? chunk
+      : this.#decoder.write(
+          Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+        )
+    this.#appendText(text)
+  }
+
+  /** Flush any trailing incomplete UTF-8 sequence when the stream ends. */
+  end(): void {
+    const tail = this.#decoder.end()
+    if (tail.length > 0) this.#appendText(tail)
+  }
+
+  #appendText(text: string): void {
+    if (text.length === 0) return
+    const buf = Buffer.from(text, 'utf8')
     if (buf.length >= this.#maxBytes) {
       const dropped = this.#bytes > 0 || buf.length > this.#maxBytes
       let start = buf.length - this.#maxBytes
@@ -295,7 +308,7 @@ function execCommandTool(
         process.kill()
         exec.signal.throwIfAborted()
       }
-      const sessionId = process.running() ? sessions.add(ownerOf(exec), process) : undefined
+      const sessionId = collected.settled ? undefined : sessions.add(ownerOf(exec), process)
       return buildResponse({ start, sessionId, maxTokens, ...collected })
     },
   }
@@ -366,9 +379,8 @@ function writeStdinTool(sessions: ExecSessions): ToolDefinition<WriteStdinArgs, 
         throw new Error(`write_stdin failed: ${describe(error)}`)
       }
 
-      const running = entry.process.running()
-      if (!running) sessions.remove(id)
-      return buildResponse({ start, sessionId: running ? id : undefined, maxTokens, ...collected })
+      if (collected.settled) sessions.remove(id)
+      return buildResponse({ start, sessionId: collected.settled ? undefined : id, maxTokens, ...collected })
     },
   }
 }
@@ -460,7 +472,7 @@ function terminalProcess(handle: SubprocessTerminalHandle): TerminalExecProcess 
   const buffer = new BoundedUtf8Buffer(STDOUT_MAX_BYTES)
 
   handle.output.on('data', (chunk: string | Uint8Array) => { buffer.push(chunk) })
-  const drained = finished(handle.output).catch(() => {})
+  const drained = finished(handle.output).catch(() => {}).finally(() => { buffer.end() })
   const exited = handle.done.then(
     value => { outcome = value; status = 'completed' },
     (error: unknown) => { failure = error; status = 'killed' },
