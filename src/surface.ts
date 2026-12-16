@@ -86,11 +86,29 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
     if (syncing) return
     const liveAllowed = ctx.get('codexSettings')?.surfaceAllow() ?? []
     const allowed = new Set([...rowAllowed, ...liveAllowed])
-    const known = ctx.tools.view().restrictableNames
-    const deny = (denyOnly === undefined
-      ? [...known].filter((tool) => !allowed.has(tool))
-      : denyOnly.filter((tool) => known.has(tool) && !allowed.has(tool))
-    ).sort()
+    let deny: string[]
+    if (typeof ctx.tools.view === 'function') {
+      const known = ctx.tools.view().restrictableNames
+      deny = (denyOnly === undefined
+        ? [...known].filter((tool) => tool !== 'run_code' && !allowed.has(tool))
+        : denyOnly.filter((tool) => known.has(tool) && tool !== 'run_code' && !allowed.has(tool))
+      ).sort()
+    } else if (denyOnly !== undefined) {
+      // DSH 0.3.x restrict({ deny }) accepts unoffered names directly, so the
+      // mask stays active even before a tool registers or before the root mounts.
+      deny = denyOnly.filter((tool) => tool !== 'run_code' && !allowed.has(tool)).sort()
+    } else {
+      let known: readonly { readonly name: string }[]
+      try {
+        known = ctx.tools.getAll?.() ?? []
+      } catch {
+        // The unscoped root may not be mounted yet; tools/change will re-run sync.
+        return
+      }
+      deny = [...new Set(known.map((tool) => tool.name))]
+        .filter((tool) => tool !== 'run_code' && !allowed.has(tool))
+        .sort()
+    }
     if (deny.length === masked.length && deny.every((tool, index) => tool === masked[index])) return
     syncing = true
     try {

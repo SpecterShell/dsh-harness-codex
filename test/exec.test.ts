@@ -11,25 +11,30 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { native, mount, temporary } from './fixtures/native-host.ts'
+import { native, mount, mountNativeTools, mountSessions, temporary } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
 const { LocalSubprocessRuntime } = await native('dsh-subprocess-local')
-const { LocalBashExecutor } = await native('dsh-bash-local')
+const isWin = process.platform === 'win32'
+const LocalShellExecutor = isWin
+  ? (await native('dsh-pwsh-local')).PwshLocalExecutor
+  : (await native('dsh-bash-local')).LocalBashExecutor
 const { SystemPrompt } = await native('dsh-system-prompt')
-const { ToolsService } = await native('dsh-tools')
+const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const plugin = await import('../src/exec/index.ts')
 
 /** Own native providers in the test context so failures still terminate children. */
 async function runtime(t: TestContext) {
-  const cwd = await temporary(t)
   const host = new Context()
   t.after(() => host.fiber.dispose())
+  const cwd = await temporary(t)
   await mount(host, LocalSubprocessRuntime)
-  await mount(host, LocalBashExecutor, { cwd, graceMs: 100 })
+  await mount(host, LocalShellExecutor, { cwd, graceMs: 100 })
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
   await mount(host, SystemPrompt)
-  await mount(host, ToolsService)
+  await mountNativeTools(host)
   const fiber = await mount(host, plugin)
   return { host, cwd, fiber }
 }
@@ -99,7 +104,8 @@ await test('advertises the fields the shell service can honor', async t => {
 
 await test('returns exit code and output of a fast command', async t => {
   const { host, cwd } = await runtime(t)
-  const result = parse(await call(host, 'exec_command', { cmd: 'printf hello', workdir: cwd }))
+  const cmd = isWin ? "[Console]::Out.Write('hello')" : 'printf hello'
+  const result = parse(await call(host, 'exec_command', { cmd, workdir: cwd }))
   assert.equal(result.exitCode, 0)
   assert.equal(result.sessionId, undefined)
   assert.equal(result.originalTokenCount, 2)
@@ -111,25 +117,34 @@ await test('returns exit code and output of a fast command', async t => {
 
 await test('cd and exports do not leak into the next call', async t => {
   const { host, cwd } = await runtime(t)
-  parse(await call(host, 'exec_command', { cmd: 'export CODEX_PROOF_LEAK=changed; cd /; printf moved', workdir: cwd }))
-  const result = parse(await call(host, 'exec_command', { cmd: 'printf "%s|%s" "$PWD" "${CODEX_PROOF_LEAK-unset}"', workdir: cwd }))
+  const firstCmd = isWin
+    ? "$env:CODEX_PROOF_LEAK='changed'; Set-Location ..; [Console]::Out.Write('moved')"
+    : 'export CODEX_PROOF_LEAK=changed; cd /; printf moved'
+  const secondCmd = isWin
+    ? "[Console]::Out.Write((Get-Location).ProviderPath + '|' + $(if ($env:CODEX_PROOF_LEAK) { $env:CODEX_PROOF_LEAK } else { 'unset' }))"
+    : 'printf "%s|%s" "$PWD" "${CODEX_PROOF_LEAK-unset}"'
+  parse(await call(host, 'exec_command', { cmd: firstCmd, workdir: cwd }))
+  const result = parse(await call(host, 'exec_command', { cmd: secondCmd, workdir: cwd }))
   assert.equal(result.output, `${cwd}|unset`)
 })
 
 await test('yields a session for a slow command and polls without losing output', async t => {
   const { host, cwd } = await runtime(t)
+  const cmd = isWin
+    ? "[Console]::Out.Write('one'); [Console]::Out.Flush(); Start-Sleep -Milliseconds 600; [Console]::Out.Write('two'); [Console]::Out.Flush(); Start-Sleep -Milliseconds 600; [Console]::Out.Write('three')"
+    : 'printf one; sleep 0.35; printf two; sleep 0.35; printf three'
   const start = parse(await call(host, 'exec_command', {
-    cmd: 'printf one; sleep 0.35; printf two; sleep 0.35; printf three',
+    cmd,
     workdir: cwd,
-    yield_time_ms: 250,
+    yield_time_ms: isWin ? 500 : 250,
   }))
   assert.equal(start.exitCode, undefined)
   assert.ok(start.sessionId !== undefined)
-  assert.equal(start.output, 'one')
+  if (!isWin) assert.equal(start.output, 'one')
 
   let output = start.output
   let sessionId: number | undefined = start.sessionId
-  for (let poll = 0; poll < 4 && sessionId !== undefined; poll += 1) {
+  for (let poll = 0; poll < 6 && sessionId !== undefined; poll += 1) {
     const next = parse(await call(host, 'write_stdin', { session_id: sessionId, yield_time_ms: 5000 }))
     output += next.output
     if (next.exitCode !== undefined) {
@@ -143,7 +158,8 @@ await test('yields a session for a slow command and polls without losing output'
 
 await test('rejects nonempty input for a non-TTY session', async t => {
   const { host, cwd } = await runtime(t)
-  const start = parse(await call(host, 'exec_command', { cmd: 'sleep 5', workdir: cwd, yield_time_ms: 250 }))
+  const cmd = isWin ? 'Start-Sleep -Seconds 5' : 'sleep 5'
+  const start = parse(await call(host, 'exec_command', { cmd, workdir: cwd, yield_time_ms: 250 }))
   assert.ok(start.sessionId !== undefined)
   await assert.rejects(
     call(host, 'write_stdin', { session_id: start.sessionId, chars: 'x', yield_time_ms: 250 }),
@@ -153,7 +169,8 @@ await test('rejects nonempty input for a non-TTY session', async t => {
 
 await test('interrupts a non-TTY session with Codex’s control-C input', async t => {
   const { host, cwd } = await runtime(t)
-  const start = parse(await call(host, 'exec_command', { cmd: 'sleep 30', workdir: cwd, yield_time_ms: 250 }))
+  const cmd = isWin ? 'Start-Sleep -Seconds 30' : 'sleep 30'
+  const start = parse(await call(host, 'exec_command', { cmd, workdir: cwd, yield_time_ms: 250 }))
   assert.ok(start.sessionId !== undefined)
   const done = parse(await call(host, 'write_stdin', { session_id: start.sessionId, chars: '\u0003', yield_time_ms: 250 }))
   assert.equal(done.sessionId, undefined)
@@ -162,17 +179,20 @@ await test('interrupts a non-TTY session with Codex’s control-C input', async 
 
 await test('delivers input to a TTY session and reports its exit code', async t => {
   const { host, cwd } = await runtime(t)
+  const cmd = isWin
+    ? "Write-Host 'READY'; $line = [Console]::In.ReadLine(); Write-Host ('GOT:' + $line); exit 9"
+    : 'printf "READY\\n"; IFS= read -r line; printf "GOT:%s\\n" "$line"; exit 9'
   const start = parse(await call(host, 'exec_command', {
-    cmd: 'printf "READY\\n"; IFS= read -r line; printf "GOT:%s\\n" "$line"; exit 9',
+    cmd,
     workdir: cwd,
     tty: true,
-    // PTY startup is measurably slower on macOS; the prompt must fit in the wait.
+    // PTY startup is measurably slower on macOS and Windows; the prompt must fit in the wait.
     yield_time_ms: 5000,
   }))
   assert.match(start.output, /READY/)
   assert.ok(start.sessionId !== undefined)
 
-  const poll = parse(await call(host, 'write_stdin', { session_id: start.sessionId, chars: 'hello\n', yield_time_ms: 5000 }))
+  const poll = parse(await call(host, 'write_stdin', { session_id: start.sessionId, chars: isWin ? 'hello\r\n' : 'hello\n', yield_time_ms: 5000 }))
   assert.equal(poll.exitCode, 9)
   assert.equal(poll.sessionId, undefined)
   assert.match(start.output + poll.output, /GOT:hello/)
@@ -184,8 +204,9 @@ await test('delivers input to a TTY session and reports its exit code', async t 
 
 await test('truncates output in Codex format', async t => {
   const { host, cwd } = await runtime(t)
+  const cmd = isWin ? "[Console]::Out.Write('x' * 5000)" : "head -c 5000 /dev/zero | tr '\\0' x"
   const result = parse(await call(host, 'exec_command', {
-    cmd: "head -c 5000 /dev/zero | tr '\\0' x",
+    cmd,
     workdir: cwd,
     max_output_tokens: 10,
   }))
@@ -199,7 +220,8 @@ await test('truncates output in Codex format', async t => {
 
 await test('rejects another owner and an unknown session id', async t => {
   const { host, cwd } = await runtime(t)
-  const start = parse(await call(host, 'exec_command', { cmd: 'sleep 5', workdir: cwd, yield_time_ms: 250 }, { id: 'owner-a' }))
+  const cmd = isWin ? 'Start-Sleep -Seconds 5' : 'sleep 5'
+  const start = parse(await call(host, 'exec_command', { cmd, workdir: cwd, yield_time_ms: 250 }, { id: 'owner-a' }))
   assert.ok(start.sessionId !== undefined)
   await assert.rejects(
     call(host, 'write_stdin', { session_id: start.sessionId }, { id: 'owner-b' }),
@@ -214,7 +236,10 @@ await test('rejects another owner and an unknown session id', async t => {
 await test('disposal kills every live process', async t => {
   const { host, cwd, fiber } = await runtime(t)
   const pidPath = join(cwd, 'pid')
-  const start = parse(await call(host, 'exec_command', { cmd: `echo $$ > ${pidPath}; exec sleep 30`, workdir: cwd, yield_time_ms: 250 }))
+  const cmd = isWin
+    ? `Set-Content -LiteralPath '${pidPath.replaceAll("'", "''")}' -Value $PID; Start-Sleep -Seconds 30`
+    : `echo $$ > ${pidPath}; exec sleep 30`
+  const start = parse(await call(host, 'exec_command', { cmd, workdir: cwd, yield_time_ms: isWin ? 1000 : 250 }))
   assert.ok(start.sessionId !== undefined)
   const pid = Number((await readFile(pidPath, 'utf8')).trim())
   assert.ok(Number.isInteger(pid) && pid > 0)

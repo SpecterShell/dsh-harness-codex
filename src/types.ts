@@ -169,7 +169,8 @@ export interface ToolsView {
 /** Tool and scope registry members used by these plugins. */
 export interface ToolsService {
   register<Args, Value>(definition: ToolDefinition<Args, Value>): () => void
-  view(scope?: unknown): ToolsView
+  view?(scope?: unknown): ToolsView
+  getAll?(scope?: unknown): readonly { readonly name: string }[]
   restrict(filter: { deny?: readonly string[]; allow?: readonly string[] }): () => void
 }
 
@@ -188,9 +189,16 @@ export interface SystemPromptSection {
   interpolate?: boolean
 }
 
-/** System-prompt registry members the persona plugin uses. */
+/** System-prompt registry members the persona and exec plugins use. */
 export interface SystemPromptService {
   section(section: SystemPromptSection): () => void
+  context?(entry: {
+    name: string
+    order: number
+    text: string | ((context: PromptContext) => string)
+    required?: boolean
+    interpolate?: boolean
+  }): () => void
   getSectionOrder(name: string): number
 }
 
@@ -317,6 +325,7 @@ export interface ShellExecSpec {
 /** Shell executor members the exec plugin uses. */
 export interface ShellExecutorService {
   readonly sandboxMode?: string
+  readonly program?: { readonly dialect: 'bash' | 'pwsh'; readonly executable: string }
   resolve(request: ShellExecRequest): ShellExecSpec
   execute(spec: ShellExecSpec): Promise<ShellExecution>
 }
@@ -469,6 +478,7 @@ export interface ExecServices {
   sandboxPolicy: SandboxPolicyService
   sandbox: SandboxProviderService
   approval: ApprovalService
+  systemPrompt: SystemPromptService
 }
 
 /** Context of the exec row. */

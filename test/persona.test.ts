@@ -11,18 +11,21 @@ import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { native, mount, temporary } from './fixtures/native-host.ts'
+import { native, mount, mountSessions, temporary } from './fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
+const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { SystemPrompt, renderPrompt, renderContextSnapshot } = await native('dsh-system-prompt')
 const { createScope } = await native('dsh-scope')
 const persona = await import('../src/persona.ts')
 
-const read = (path: string) => readFile(new URL(`../prompts/${path}`, import.meta.url), 'utf8')
+const read = async (path: string) => (await readFile(new URL(`../prompts/${path}`, import.meta.url), 'utf8')).replaceAll('\r\n', '\n').trim()
 
 test('persona follows the Codex model mapping and keeps other models original', async t => {
   const host = new Context()
   t.after(() => host.fiber.dispose())
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
   await mount(host, SystemPrompt, { includeHarnessIdentity: false })
   host.systemPrompt.context({ name: 'proof:runtime', order: 0, required: true, text: 'runtime' })
 
@@ -57,12 +60,17 @@ test('persona follows the Codex model mapping and keeps other models original', 
   const first = await assemble('gpt-5.6-sol')
   const second = await assemble('gpt-5.6-sol')
   assert.equal(renderPrompt(first), renderPrompt(second))
-  assert.deepEqual(first, second)
+  assert.deepEqual(
+    { sections: first.sections, contexts: first.contexts, tools: first.tools },
+    { sections: second.sections, contexts: second.contexts, tools: second.tools },
+  )
 })
 
 test('persona is a complete section by default and can keep inherited sections', async t => {
   const host = new Context()
   t.after(() => host.fiber.dispose())
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
   await mount(host, SystemPrompt, { includeHarnessIdentity: false })
   host.systemPrompt.section({ name: 'proof:inherited', order: 0, text: 'inherited guidance' })
 

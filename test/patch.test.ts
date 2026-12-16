@@ -12,16 +12,15 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { native, mount, temporary } from './fixtures/native-host.ts'
+import { native, mount, mountNativeTools, mountSessions, createSession, temporary } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
 import * as patchPlugin from '../src/patch/index.ts'
 import { canonicalPatchTool } from '../src/freeform/bridge.ts'
 
 const { Context } = await native('cordis')
-const { ToolsService, validateJsonSchemaValue } = await native('dsh-tools')
+const { validateJsonSchemaValue } = await native('dsh-tools')
 const { SystemPrompt } = await native('dsh-system-prompt')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
-const { SessionStore } = await native('dsh-session')
 const { LocalFileSystem } = await native('dsh-fs-local')
 const { WorkingDirectoryService } = await native('dsh-working-directory')
 
@@ -47,8 +46,8 @@ async function mountHost(t: TestContext, options: HostOptions = {}) {
   t.after(() => ctx.fiber.dispose())
   // ToolsService injects the prompt registry, so mount that first.
   await mount(ctx, SystemPrompt)
-  await mount(ctx, ToolsService)
-  await mount(ctx, SessionStore)
+  await mountNativeTools(ctx)
+  await mountSessions(ctx)
   // The working-directory resolver injects the projection registry and `fs`,
   // so mount both before it or the patch row never activates.
   await mount(ctx, SessionProjectionRegistry)
@@ -63,7 +62,7 @@ async function mountHost(t: TestContext, options: HostOptions = {}) {
   }
   await mount(ctx, WorkingDirectoryService, { defaultDirectory: root })
   await mount(ctx, patchPlugin)
-  const session = ctx.sessions.create('patch-session', { meta: { cwd: root } })
+  const session = await createSession(ctx, 'patch-session', { meta: { cwd: root } })
   return { ctx, root, session }
 }
 
@@ -106,7 +105,7 @@ await test('the registered schema keeps the canonical free-form input shape', as
     affectedPaths: [],
   }), [])
 
-  const schema = ctx.tools.schemas().find((candidate: HostValue) => candidate.name === 'apply_patch')
+  const schema = ctx.tools.getAll().find((candidate: HostValue) => candidate.name === 'apply_patch')
   assert.equal(schema.parameters.type, 'object')
   assert.equal(schema.parameters.additionalProperties, false)
   assert.deepEqual(schema.parameters.required, ['input'])
@@ -313,7 +312,7 @@ await test('two operations on the same resolved file are rejected', async t => {
 
 await test('a confined filesystem denies writes and advertises escalation', async t => {
   const { ctx, root, session } = await mountHost(t, { fs: 'read-only' })
-  const schema = ctx.tools.schemas().find((candidate: HostValue) => candidate.name === 'apply_patch')
+  const schema = ctx.tools.getAll().find((candidate: HostValue) => candidate.name === 'apply_patch')
   assert.deepEqual(schema.parameters.properties.sandbox_permissions.enum, ['use_default', 'require_escalated'])
   await assert.rejects(
     apply(ctx, session, '*** Begin Patch\n*** Add File: denied.txt\n+x\n*** End Patch'),
@@ -382,7 +381,7 @@ await test('a commit failure stops later operations and reports completed, faile
   assert.deepEqual(value.affectedPaths, [join(root, 'inside.txt')])
   const rendered = toolOf(ctx).output.render(undefined, value)[0].text as string
   assert.match(rendered, /^Patch stopped after 1 of 3 operations\./u)
-  assert.match(rendered, /Completed:\nA \/.*inside\.txt/u)
+  assert.match(rendered, /Completed:\nA .*inside\.txt/u)
   assert.ok(rendered.includes(`Failed:\n- operation 2 (add ${escape}, patch line 4): cannot write`))
   assert.match(rendered, /Not executed:/u)
   assert.match(rendered, /- operation 3 \(add .*after\.txt\)/u)

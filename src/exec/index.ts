@@ -56,6 +56,19 @@ const UNIFIED_EXEC_ENV: Record<string, string> = {
   CODEX_CI: '1',
 }
 
+/**
+ * Windows PowerShell variant of `UNIFIED_EXEC_ENV`: keeps pager/color suppression
+ * and `CODEX_CI`, while omitting POSIX-only `TERM`/`LANG`/`LC_*` overrides.
+ */
+const UNIFIED_EXEC_ENV_PWSH: Record<string, string> = {
+  NO_COLOR: '1',
+  COLORTERM: '',
+  PAGER: 'cat',
+  GIT_PAGER: 'cat',
+  GH_PAGER: 'cat',
+  CODEX_CI: '1',
+}
+
 /** Surfaced only when DSH's bounded stream buffer dropped bytes before we could read them. */
 const LOSSY_NOTICE = '[output truncated: some output was dropped before it could be read]\n'
 
@@ -108,8 +121,28 @@ export function apply(ctx: ExecContext): void {
   // A session or subagent that ends leaves no one able to reach its session
   // ids, so its processes would otherwise run until the preset unloads.
   ctx.on('agent/disposed', ({ agent }: { agent: { id: string } }) => sessions.disposeOwner(agent.id))
+  const systemPrompt = ctx.get('systemPrompt')
+  if (systemPrompt?.context !== undefined) {
+    const shellName = isPwshShell(ctx) ? 'powershell' : 'bash'
+    ctx.effect(
+      () => systemPrompt.context!({
+        name: 'codex:shell-environment',
+        order: 100,
+        text: `Shell: ${shellName}.`,
+        required: true,
+        interpolate: false,
+      }),
+      'codex:shell-environment',
+    )
+  }
   ctx.tools.register(execCommandTool(ctx, sessions, sandbox))
   ctx.tools.register(writeStdinTool(sessions))
+}
+
+function isPwshShell(ctx: ExecContext): boolean {
+  const dialect = ctx.shell.program?.dialect
+  if (dialect !== undefined) return dialect === 'pwsh'
+  return process.platform === 'win32'
 }
 
 function execCommandTool(
@@ -278,7 +311,11 @@ async function startProcess({
   }
 
   const spec = ctx.shell.resolve(request)
-  const argv = ['bash', '-c', command]
+  const pwsh = isPwshShell(ctx)
+  const executable = ctx.shell.program?.executable ?? (pwsh ? 'pwsh' : 'bash')
+  const argv = pwsh
+    ? [executable, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
+    : [executable, '-c', command]
   const confined = policy !== undefined && policy.mode !== 'danger-full-access'
     ? await sandbox!.confine(argv, policy, exec.signal)
     : { argv }
@@ -289,7 +326,7 @@ async function startProcess({
     cols: 80,
     terminalType: 'xterm-256color',
     graceMs: 1_000,
-    env: { ...UNIFIED_EXEC_ENV, ...(dshEnv ?? {}) },
+    env: { ...(pwsh ? UNIFIED_EXEC_ENV_PWSH : UNIFIED_EXEC_ENV), ...(dshEnv ?? {}) },
     // Only cancels terminal allocation; the running command is not bound to it.
     signal: exec.signal,
   })
@@ -358,10 +395,32 @@ function terminalProcess(handle: SubprocessTerminalHandle): TerminalExecProcess 
       await exited
       if (failure !== undefined) throw failure
       await drained
+      // On Windows ConPTY, explicitly terminating the settled handle and
+      // releasing node-pty's conout worker prevents leaked worker threads/pipes.
+      await handle.terminate().catch(() => {})
+      await releaseWindowsConptyWorker(handle)
       return { exitCode: outcome.exitCode, signal: outcome.signal }
     },
-    kill: () => { handle.terminate().catch(() => {}) },
+    kill: () => {
+      void handle.terminate().catch(() => {}).then(() => releaseWindowsConptyWorker(handle))
+    },
   }
+}
+
+async function releaseWindowsConptyWorker(handle: SubprocessTerminalHandle): Promise<void> {
+  if (process.platform !== 'win32') return
+  const agent = (handle as {
+    terminal?: {
+      _agent?: {
+        _conoutSocketWorker?: { _worker?: { terminate?: () => Promise<unknown> } }
+        _inSocket?: { destroy?: () => void }
+        _outSocket?: { destroy?: () => void }
+      }
+    }
+  }).terminal?._agent
+  agent?._inSocket?.destroy?.()
+  agent?._outSocket?.destroy?.()
+  await agent?._conoutSocketWorker?._worker?.terminate?.().catch(() => {})
 }
 
 /**

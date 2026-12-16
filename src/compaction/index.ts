@@ -48,10 +48,10 @@ export const name = 'compaction-codex'
 export const inject = ['llm', 'tokenMeter', 'sessions']
 
 /** Codex's local compaction prompt (`prompts/templates/compact/prompt.md`). */
-export const COMPACT_PROMPT = readFileSync(new URL('../../prompts/codex/compact-prompt.md', import.meta.url), 'utf8')
+export const COMPACT_PROMPT = readFileSync(new URL('../../prompts/codex/compact-prompt.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
 /** Codex's summary prefix (`prompts/templates/compact/summary_prefix.md`). */
-export const SUMMARY_PREFIX = readFileSync(new URL('../../prompts/codex/compact-summary-prefix.md', import.meta.url), 'utf8')
+export const SUMMARY_PREFIX = readFileSync(new URL('../../prompts/codex/compact-summary-prefix.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
 /** Codex's default auto-compaction trigger is 90% of the model context window. */
 const AUTO_COMPACT_RATIO = 0.9

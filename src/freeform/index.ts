@@ -60,7 +60,7 @@ export const Config: FreeformConfigSchema = z.object({
   codexCatalog: z.boolean().default(false).description("Also enable it for models the bundled Codex catalog marks as freeform, matched with Codex's prefix rules.")
 }) as unknown as FreeformConfigSchema
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8')
+const read = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
 /** Best-effort provenance for the log line; the adapter is found by registered instance, not by this lookup. */
 function piAiVersion(): string {

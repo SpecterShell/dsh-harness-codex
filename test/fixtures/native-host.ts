@@ -8,7 +8,9 @@ import { createRequire } from 'node:module'
 import { readFile, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
-import { join, dirname, isAbsolute } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { join, dirname, isAbsolute, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { TestContext } from 'node:test'
 
 /** Fixture locale shape; both languages are asserted to share these keys. */
@@ -60,21 +62,35 @@ export const chinese = JSON.parse(await readFile(new URL('../locales/zh-Hans.jso
  */
 async function installedAnchor(): Promise<string | undefined> {
   try {
-    const executable = execFileSync('which', ['dsh'], { encoding: 'utf8' }).trim()
-    const shim = await readFile(executable, 'utf8')
-    const target = /cmd-shim-target=(\S+)\/lib\/bin\.js/.exec(shim)?.[1]
-    if (target !== undefined) return join(target, 'package.json')
-
-    for (let directory = dirname(await realpath(executable)); ; directory = dirname(directory)) {
-      const manifest = join(directory, 'package.json')
+    const locator = process.platform === 'win32' ? 'where.exe' : 'which'
+    const output = execFileSync(locator, ['dsh'], { encoding: 'utf8' }).trim()
+    const candidates = output.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    for (const executable of candidates) {
       try {
-        const parsed = JSON.parse(await readFile(manifest, 'utf8')) as { name?: unknown }
-        if (parsed.name === '@deepseek-ai/dsh') return manifest
+        const shim = await readFile(executable, 'utf8')
+        const pnpmTarget = /cmd-shim-target=(\S+)\/lib\/bin\.js/.exec(shim)?.[1]
+        if (pnpmTarget !== undefined) return join(pnpmTarget, 'package.json')
+        const winTarget = /node_modules[\\/]+@deepseek-ai[\\/]+dsh[\\/]+lib[\\/]+bin\.js/.exec(shim)?.[0]
+        if (winTarget !== undefined) {
+          const manifest = resolve(dirname(executable), dirname(dirname(winTarget)), 'package.json')
+          const parsed = JSON.parse(await readFile(manifest, 'utf8')) as { name?: unknown }
+          if (parsed.name === '@deepseek-ai/dsh') return manifest
+        }
       } catch {
-        // Not this directory's manifest; keep walking toward the install root.
+        // Not a readable shim; fall through to directory walk.
       }
-      if (dirname(directory) === directory) return undefined
+      for (let directory = dirname(await realpath(executable)); ; directory = dirname(directory)) {
+        const manifest = join(directory, 'package.json')
+        try {
+          const parsed = JSON.parse(await readFile(manifest, 'utf8')) as { name?: unknown }
+          if (parsed.name === '@deepseek-ai/dsh') return manifest
+        } catch {
+          // Not this directory's manifest; keep walking toward the install root.
+        }
+        if (dirname(directory) === directory) break
+      }
     }
+    return undefined
   } catch {
     return undefined
   }
@@ -84,12 +100,42 @@ const anchor = process.env.DSH_NATIVE_ANCHOR ?? await installedAnchor()
 assert.ok(anchor !== undefined, english.errors.anchor)
 assert.ok(isAbsolute(anchor), english.errors.anchor)
 const hostManifest = JSON.parse(await readFile(anchor, 'utf8')) as { version?: unknown }
-assert.equal(hostManifest.version, '0.2.2-rc.3', english.errors.version)
+assert.match(String(hostManifest.version), /^0\.3\./, `${english.errors.version} (found ${String(hostManifest.version)})`)
 const require = createRequire(anchor)
 
 /** Import a public native entry without private subpath access or live mounting. */
 export async function native(name: string): Promise<NativeModule> {
-  return import(require.resolve(`@deepseek-ai/${name}`))
+  return import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)).href)
+}
+
+/** Mount DSH 0.3.x SessionStore and in-memory PersistedSessionDataService. */
+export async function mountSessions(ctx: MountableContext): Promise<void> {
+  const { SessionStore } = await native('dsh-session-store')
+  const { PersistedSessionDataService } = await native('dsh-session-data-persisted')
+  await mount(ctx, SessionStore)
+  await mount(ctx, PersistedSessionDataService)
+}
+
+/** Create, enter, and announce a live Session in DSH 0.3.x. */
+export async function createSession(
+  ctx: HostValue,
+  id: string = randomUUID(),
+  options?: { meta?: Record<string, unknown> },
+): Promise<HostValue> {
+  const { SessionId } = await native('dsh-session')
+  const data = await ctx.sessionData.create(SessionId(id), options?.meta)
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  return session
+}
+
+/** Mount DSH 0.3.x ToolsService with its native root registry. */
+export async function mountNativeTools(ctx: MountableContext): Promise<void> {
+  const { ToolsService } = await native('dsh-tools')
+  const nativeRegistry = await native('dsh-tool-registry-native')
+  await mount(ctx, ToolsService)
+  await mount(ctx, nativeRegistry)
 }
 
 /** Capture exact package provenance for reproducibility instead of semver guesses. */
@@ -115,7 +161,7 @@ export async function temporary(t: TestContext): Promise<string> {
   t.after(async () => {
     assert.equal(dirname(path), parent, english.errors.temporary)
     assert.equal(await realpath(path), path, english.errors.temporary)
-    await rm(path, { recursive: true })
+    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
   return path
 }

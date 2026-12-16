@@ -35,7 +35,7 @@ const MODEL = 'gpt-test'
 const API_KEY_ENV = 'DSH_FREEFORM_TEST_KEY'
 const PATCH = '*** Begin Patch\n*** Add File: hello.txt\n+hello\n*** End Patch\n'
 const FREEFORM_DESCRIPTION = 'The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.'
-const GRAMMAR = await readFile(new URL('../assets/codex/apply_patch.lark', import.meta.url), 'utf8')
+const GRAMMAR = (await readFile(new URL('../assets/codex/apply_patch.lark', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
 const GRAMMAR_SHA256 = 'd6367f4826ed608c424b0a308f3d6163527df63c22513d089b91863552f8bfeb'
 const PATCH_TOOL = {
   name: 'apply_patch',
@@ -243,7 +243,7 @@ function assertFunctionTool(tool: HostValue, description: string = PATCH_TOOL.de
 }
 
 test('grammar asset is the pinned Codex file', () => {
-  assert.equal(createHash('sha256').update(GRAMMAR).digest('hex'), GRAMMAR_SHA256)
+  assert.equal(createHash('sha256').update(GRAMMAR.replaceAll('\r\n', '\n')).digest('hex'), GRAMMAR_SHA256)
 })
 
 test('the settings schema materializes the documented defaults', () => {

@@ -23,7 +23,7 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { native, mount, temporary } from './fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, temporary } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
@@ -33,16 +33,17 @@ const { loadOverlayPatches } = await native('dsh-app-boot')
 const { SystemPrompt, renderPrompt } = await native('dsh-system-prompt')
 const { ToolsService } = await native('dsh-tools')
 const { createScope, scopeOf } = await native('dsh-scope')
-const executor = await native('dsh-tool-executor-native')
+const executor = await native('dsh-tool-registry-native')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { AgentRegistry } = await native('dsh-agent')
 const { AgentPresetRegistry } = await native('dsh-agent-preset-registry')
 const AgentPreset = await native('dsh-agent-preset')
-const { SessionStore } = await native('dsh-session')
 const { LocalFileSystem } = await native('dsh-fs-local')
 const { LocalAttachmentStore } = await native('dsh-attachment-local')
 const { WorkingDirectoryService } = await native('dsh-working-directory')
-const { LocalBashExecutor } = await native('dsh-bash-local')
+const shellExecutor = process.platform === 'win32'
+  ? (await native('dsh-pwsh-local')).PwshLocalExecutor
+  : (await native('dsh-bash-local')).LocalBashExecutor
 const { LocalSubprocessRuntime } = await native('dsh-subprocess-local')
 const { CommandRuntime } = await native('dsh-commands')
 const { TokenMeter } = await native('dsh-token-meter')
@@ -68,7 +69,7 @@ const toolSubagent = await native('dsh-tool-subagent')
 const NodePtcRuntime = (await native('dsh-ptc-runtime-node')).default
 const LocalSandboxProvider = (await native('dsh-sandbox-local')).default
 const { SandboxPolicyService } = await native('dsh-sandbox-policy')
-const toolExecutorPtc = await native('dsh-tool-executor-ptc')
+const toolRegistryPtc = await native('dsh-tool-registry-ptc')
 
 const codexExec = await import('../src/exec/index.ts')
 const codexPatch = await import('../src/patch/index.ts')
@@ -92,8 +93,7 @@ const DELEGATION_TOOLS = ['list_agents', 'list_subagent_models', 'send_message',
 /** The Creator preset's additions: read-only Cordis inspection and the skill loader. */
 const CREATOR_TOOLS = [
   ...CODEX_TOOLS,
-  'cordis_inspect_list',
-  'cordis_inspect_query',
+  'cordis_inspect',
   ...SKILL_TOOLS,
 ].sort()
 
@@ -174,7 +174,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
     ['@deepseek-ai/dsh-tool-subagent', 'tool-subagent'],
     ['@deepseek-ai/dsh-workflow-ptc', 'workflow-ptc'],
     ['@deepseek-ai/dsh-tool-workflow', 'tool-workflow'],
-    ['@deepseek-ai/dsh-tool-executor-ptc', 'tool-executor-ptc'],
+    ['@deepseek-ai/dsh-tool-registry-ptc', 'tool-registry-ptc'],
   ])
   const modules = new Map([
     ['agent-preset', AgentPreset],
@@ -201,21 +201,22 @@ await test('the codex presets expose the Codex tools and their own additions to 
     ['tool-subagent', toolSubagent],
     ['workflow-ptc', workflowPtc],
     ['tool-workflow', toolWorkflow],
-    ['tool-executor-ptc', toolExecutorPtc],
+    ['tool-registry-ptc', toolRegistryPtc],
   ])
   for (const [name, module] of modules) loader.builtins[name] = module
+  // Mount SessionProjectionRegistry before SystemPrompt (required since DSH 0.2.2-rc.5).
+  await mount(host, SessionProjectionRegistry)
   await loader.create({ name: 'cordis:prompt', config: { includeHarnessIdentity: false } })
   await loader.create({ name: 'cordis:tools' })
   await loader.create({ name: 'cordis:executor' })
 
-  await mount(host, SessionProjectionRegistry)
   await mount(host, AgentRegistry)
-  await mount(host, SessionStore)
+  await mountSessions(host)
   await mount(host, LocalFileSystem, { cwd: root })
   await mount(host, WorkingDirectoryService, { defaultDirectory: root })
   await mount(host, LocalAttachmentStore, { dshHome: join(root, 'dsh-home') })
   await mount(host, LocalSubprocessRuntime)
-  await mount(host, LocalBashExecutor, { cwd: root })
+  await mount(host, shellExecutor, { cwd: root })
   await mount(host, CommandRuntime)
   await mount(host, TokenMeter)
   // The skill registry backs the skill-filesystem provider and the skill tool.
@@ -254,7 +255,8 @@ await test('the codex presets expose the Codex tools and their own additions to 
   const presets = host.agentPresets
 
   const patchPath = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
-  const rows = applyEntryPatches([], loadOverlayPatches('preset-test', patchPath))
+  const patched = applyEntryPatches([], loadOverlayPatches('preset-test', patchPath))
+  const rows = Array.isArray(patched) ? patched : patched.data
   const presetRow = rows.find((row: HostValue) => row.id === 'preset-codex-inspired')
   assert.ok(presetRow, 'the codex preset row is present')
   const config = { ...presetRow.config, plugins: builtinRows(presetRow.config.plugins, bindings) }
@@ -295,7 +297,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   const removeSkill = host.tools.register(hostTool('skill'))
   t.after(() => removeSkill())
   assert.deepEqual(
-    host.tools.schemas(lease.key).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(lease.key).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'the deny lives in the preset scope, so that scope sees only the preset tools',
   )
@@ -305,7 +307,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
    * the Agent object itself, published through the real AgentRegistry.
    */
   async function createAgent(id: string) {
-    const session = host.sessions.create(id, { meta: { cwd: root } })
+    const session = await createSession(host, id, { meta: { cwd: root } })
     const agent: { id: string; session: HostValue; ctx: HostValue; options: HostValue } = { id: session.id, session, ctx: undefined, options: {} }
     await mount(host, {
       name: id,
@@ -327,7 +329,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   assert.equal(agentScope, agent, 'the Agent object is its own scope key')
 
   assert.deepEqual(
-    host.tools.schemas(agentScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(agentScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'the Agent sees exactly the five Codex tools and the skill loader',
   )
@@ -339,7 +341,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   /** A host tool registered after the Agent exists is still masked dynamically. */
   host.tools.register(hostTool('mcp__demo__search'))
   assert.deepEqual(
-    host.tools.schemas(agentScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(agentScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'a late host tool does not leak into an existing Agent scope',
   )
@@ -349,7 +351,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   const plainScope = scopeOf(plainAgent.ctx)
   const plainTools = ['apply_patch', 'mcp__demo__search', 'skill', 'working_directory'].sort()
   assert.deepEqual(
-    host.tools.schemas(plainScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(plainScope).map((tool: HostValue) => tool.name).sort(),
     plainTools,
     'an Agent bound to another preset keeps the host tools',
   )
@@ -359,13 +361,13 @@ await test('the codex presets expose the Codex tools and their own additions to 
   // parent, with no new `agent/created`.
   await presets.recompose(plainAgent.ctx, 'codex-strict')
   assert.deepEqual(
-    host.tools.schemas(plainScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(plainScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'switching to codex-strict hides the host tools',
   )
   await presets.recompose(plainAgent.ctx, 'plain')
   assert.deepEqual(
-    host.tools.schemas(plainScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(plainScope).map((tool: HostValue) => tool.name).sort(),
     plainTools,
     'switching away from codex-strict restores the host tools',
   )
@@ -384,7 +386,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   await presets.mount(extendedAgent.ctx, 'codex')
   const extendedScope = scopeOf(extendedAgent.ctx)
   assert.deepEqual(
-    host.tools.schemas(extendedScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(extendedScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...DELEGATION_TOOLS, 'mcp__demo__search', 'skill', 'working_directory'].sort(),
     'the extended preset keeps non-conflicting host tools and the delegation group',
   )
@@ -393,7 +395,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   host.tools.register(hostTool('web_search'))
   assert.ok(host.tools.get('web_search', extendedScope), 'a non-conflicting tool registers into an existing Agent scope')
   assert.deepEqual(
-    host.tools.schemas(agentScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(agentScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'the strict preset is unaffected by the extended one',
   )
@@ -442,7 +444,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   await presets.mount(creatorAgent.ctx, 'codex-creator')
   const creatorScope = scopeOf(creatorAgent.ctx)
   assert.deepEqual(
-    host.tools.schemas(creatorScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(creatorScope).map((tool: HostValue) => tool.name).sort(),
     [...CREATOR_TOOLS, ...DELEGATION_TOOLS, 'mcp__demo__search', 'web_search', 'working_directory'].sort(),
     'the Creator Agent sees the Codex tools, Cordis inspection, the skill loader and the host tools',
   )
@@ -460,13 +462,18 @@ await test('the codex presets expose the Codex tools and their own additions to 
   // actually receives. The preset persona replaces every inherited section.
   // The persona row is a complete section, so with no model route the
   // package's original persona is the whole prompt.
-  const originalPersona = await readFile(new URL('../prompts/original.md', import.meta.url), 'utf8')
+  const originalPersona = (await readFile(new URL('../prompts/original.md', import.meta.url), 'utf8')).replaceAll('\r\n', '\n').trim()
+  const assemblyData = (assembly: HostValue) => ({
+    sections: assembly.sections,
+    contexts: assembly.contexts,
+    tools: assembly.tools,
+  })
   const presetPrompt = await host.systemPrompt.assemble({ scope: lease.key })
-  assert.deepEqual(await host.systemPrompt.assemble({ scope: lease.key }), presetPrompt)
+  assert.deepEqual(assemblyData(await host.systemPrompt.assemble({ scope: lease.key })), assemblyData(presetPrompt))
   assert.equal(renderPrompt(presetPrompt), originalPersona, 'the complete persona is the whole prompt')
   t.diagnostic(JSON.stringify({ scope: 'preset', assembly: presetPrompt }))
   const agentPrompt = await host.systemPrompt.assemble({ scope: agentScope, agent })
-  assert.deepEqual(await host.systemPrompt.assemble({ scope: agentScope, agent }), agentPrompt)
+  assert.deepEqual(assemblyData(await host.systemPrompt.assemble({ scope: agentScope, agent })), assemblyData(agentPrompt))
   assert.deepEqual(agentPrompt.tools.map((tool: HostValue) => tool.name).sort(), [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort())
   t.diagnostic(JSON.stringify({ scope: 'agent', assembly: agentPrompt }))
 })

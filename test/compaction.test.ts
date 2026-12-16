@@ -7,12 +7,11 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { native, mount } from './fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
 import * as compaction from '../src/compaction/index.ts'
 
 const { Context } = await native('cordis')
-const { SessionStore } = await native('dsh-session')
 const {
   LlmRuntime,
   LlmAdapter,
@@ -27,8 +26,8 @@ const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { CommandRuntime } = await native('dsh-commands')
 const commandCompact = await native('dsh-command-compact')
 
-const COMPACT_PROMPT = await readFile(new URL('../prompts/codex/compact-prompt.md', import.meta.url), 'utf8')
-const SUMMARY_PREFIX = await readFile(new URL('../prompts/codex/compact-summary-prefix.md', import.meta.url), 'utf8')
+const COMPACT_PROMPT = (await readFile(new URL('../prompts/codex/compact-prompt.md', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+const SUMMARY_PREFIX = (await readFile(new URL('../prompts/codex/compact-summary-prefix.md', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
 
 /** Rough Codex token count: UTF-8 bytes divided by four. */
 function tokens(text: string): number {
@@ -70,7 +69,7 @@ async function setup(t: TestContext, contextWindow = 10) {
   const host = new Context() as HostValue
   t.after(() => host.fiber.dispose())
   await mount(host, SessionProjectionRegistry)
-  await mount(host, SessionStore)
+  await mountSessions(host)
   await mount(host, LlmRuntime)
   await mount(host, TokenMeter)
   await mount(host, CommandRuntime)
@@ -79,7 +78,7 @@ async function setup(t: TestContext, contextWindow = 10) {
   host.llm.registerAdapter(['fake'], adapter)
   await mount(host, compaction)
   await mount(host, commandCompact)
-  const session = host.sessions.create()
+  const session = await createSession(host)
   session.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake' } },
     reason: 'initial',
