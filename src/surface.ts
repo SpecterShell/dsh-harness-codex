@@ -2,26 +2,45 @@
  * Narrow the tool surface of Agents that select this preset.
  *
  * The mask is a `deny` list in the preset's own scope, not an `allow` list in
- * each Agent's scope. `ToolsService.view()` filters inherited names through
+ * each Agent's scope. DSH's tool registry filters inherited names through
  * every layer of the scope chain, and an Agent's preset binding parents the
  * Agent scope onto this one, so the deny follows the binding for free:
  * `AgentPresetRegistry` rebinding only re-parents the Agent scope
  * (`recompose()`/`select()`), so a blank session that switches to or away from
  * this preset gains or loses the mask without a new `agent/created`. An
  * `allow` list here would be wrong instead: `restrict()` validates names
- * against the calling scope's inherited `restrictableNames`, and this preset's
+ * against the calling scope's inherited restrictable names, and this preset's
  * own registrations are inherited by its Agents, so an allow list would hide
  * every tool this preset registers. Denying only host tools leaves those rows
  * visible.
  *
- * `view()` takes an exact scope key, and `@deepseek-ai/dsh-scope` is not a
- * declared dependency of this plugin, so `scopeOf(ctx)` is not available here.
- * The key is not needed for the names: the registry creates a preset scope
- * with no enclosing scope, so its inherited names are exactly the global tool
- * names, which `view()` returns when called without a scope. `restrict()`
- * still validates against that same global set from inside the preset scope.
+ * Compatibility note: DSH 0.3.0-rc.2 removed the 0.2.x `view()` method and
+ * currently keeps `names(scope)` as a TypeScript `private` method on
+ * `ToolsService` (still present at runtime). Because a preset scope has no
+ * enclosing scope, calling `names()` without a scope key yields the global
+ * restrictable set. Access is isolated in {@link restrictableHostToolNames}
+ * so any future DSH change fails clearly at one boundary.
  */
-import type { SurfaceContext } from './types.js'
+import type { SurfaceContext, ToolsService } from './types.js'
+
+/**
+ * Read inherited restrictable host tool names from DSH 0.3.0-rc.2's
+ * `ToolsService`. Encapsulated here because `names()` is marked `private` in
+ * DSH 0.3.0-rc.2's declarations and has no public equivalent yet.
+ */
+function restrictableHostToolNames(tools: ToolsService): ReadonlySet<string> {
+  const internal = tools as ToolsService & {
+    names?: (scope?: unknown) => { readonly restrictable?: ReadonlySet<string> }
+  }
+  if (typeof internal.names !== 'function') {
+    throw new Error('preset-surface: host ctx.tools.names() is unavailable in this DSH version')
+  }
+  const result = internal.names()
+  if (!(result?.restrictable instanceof Set)) {
+    throw new Error('preset-surface: host ctx.tools.names().restrictable returned an unexpected shape')
+  }
+  return result.restrictable
+}
 
 /** Diagnostic plugin name. */
 export const name = 'preset-surface'
@@ -61,7 +80,7 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
     throw new TypeError('preset-surface: deny must be an array of tool names')
   }
   if (denyOnly?.includes('run_code')) {
-    ctx.logger.warn('preset-surface: ignoring reserved PTC tool "run_code" in deny list because DSH forbids restricting it')
+    ctx.logger?.warn('preset-surface: ignoring reserved PTC tool "run_code" in deny list because DSH forbids restricting it')
   }
   const configuredDeny = denyOnly === undefined
     ? undefined
@@ -91,7 +110,7 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
     if (configuredDeny !== undefined) {
       deny = configuredDeny.filter((tool) => !allowed.has(tool)).sort()
     } else {
-      const known = ctx.tools.names().restrictable
+      const known = restrictableHostToolNames(ctx.tools)
       deny = [...known]
         .filter((tool) => tool !== 'run_code' && !allowed.has(tool))
         .sort()

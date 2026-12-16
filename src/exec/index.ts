@@ -1,3 +1,4 @@
+import { constants as osConstants } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { isRecord } from '../guards.ts'
@@ -80,6 +81,95 @@ interface CollectedOutput {
   text: string
   lossy: boolean
   exitCode: number | undefined
+  settled: boolean
+}
+
+/**
+ * Rolling bounded UTF-8 byte buffer used by TTY sessions so an unpolled noisy
+ * process cannot grow host memory without bound. Keeps the newest `maxBytes`
+ * bytes, aligns trims to UTF-8 character boundaries, and marks `lossy = true`
+ * whenever older bytes were discarded before being read.
+ */
+export class BoundedUtf8Buffer {
+  #chunks: Buffer[] = []
+  #bytes = 0
+  #lossy = false
+  readonly #maxBytes: number
+
+  constructor(maxBytes = STDOUT_MAX_BYTES) {
+    this.#maxBytes = maxBytes
+  }
+
+  push(chunk: string | Uint8Array): void {
+    const buf = typeof chunk === 'string'
+      ? Buffer.from(chunk, 'utf8')
+      : Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+    if (buf.length === 0) return
+    if (buf.length >= this.#maxBytes) {
+      const dropped = this.#bytes > 0 || buf.length > this.#maxBytes
+      let start = buf.length - this.#maxBytes
+      while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start += 1
+      this.#chunks = [buf.subarray(start)]
+      this.#bytes = this.#chunks[0]!.length
+      if (dropped) this.#lossy = true
+      return
+    }
+    this.#chunks.push(buf)
+    this.#bytes += buf.length
+    if (this.#bytes <= this.#maxBytes) return
+    this.#lossy = true
+    let excess = this.#bytes - this.#maxBytes
+    while (excess > 0 && this.#chunks.length > 0) {
+      const head = this.#chunks[0]!
+      if (head.length <= excess) {
+        this.#chunks.shift()
+        this.#bytes -= head.length
+        excess -= head.length
+      } else {
+        let start = excess
+        while (start < head.length && (head[start]! & 0xc0) === 0x80) start += 1
+        const trimmed = head.subarray(start)
+        if (trimmed.length === 0) {
+          this.#chunks.shift()
+        } else {
+          this.#chunks[0] = trimmed
+        }
+        this.#bytes -= start
+        excess = 0
+      }
+    }
+  }
+
+  read(): { text: string; lossy: boolean } {
+    const lossy = this.#lossy
+    if (this.#chunks.length === 0) {
+      this.#lossy = false
+      return { text: '', lossy }
+    }
+    const merged = this.#chunks.length === 1 ? this.#chunks[0]! : Buffer.concat(this.#chunks, this.#bytes)
+    let start = 0
+    if (lossy) {
+      while (start < merged.length && (merged[start]! & 0xc0) === 0x80) start += 1
+    }
+    const text = (start === 0 ? merged : merged.subarray(start)).toString('utf8')
+    this.#chunks = []
+    this.#bytes = 0
+    this.#lossy = false
+    return { text, lossy }
+  }
+}
+
+/** Map a settled process outcome to a numeric exit code (preserving signal exits as 128 + signum). */
+function resolveExitCode(outcome: ProcessOutcome): number {
+  if (outcome.exitCode !== null && outcome.exitCode !== undefined) return outcome.exitCode
+  if (outcome.signal !== null && outcome.signal !== undefined) {
+    const signals = osConstants.signals as Record<string, number | undefined>
+    const signum = signals[outcome.signal]
+    return typeof signum === 'number' ? 128 + signum : -1
+  }
+  return -1
 }
 
 /** Fields needed to start one fresh process. */
@@ -183,7 +273,7 @@ function execCommandTool(
       try {
         process = await startProcess({ ctx, command, workdir, dshEnv, tty: args.tty === true, policy, sandbox, exec })
       } catch (error) {
-        throw new Error(`exec_command failed: ${describe(error)}`)
+        throw new Error(`exec_command failed: ${describe(error)}`, { cause: error })
       }
 
       await waitUntil(process, start + yieldTimeMs, exec.signal)
@@ -324,7 +414,7 @@ async function startProcess({
     cwd: spec.workdir,
     rows: 24,
     cols: 80,
-    terminalType: 'xterm-256color',
+    terminalType: pwsh ? 'xterm-256color' : 'dumb',
     graceMs: 1_000,
     env: { ...(pwsh ? UNIFIED_EXEC_ENV_PWSH : UNIFIED_EXEC_ENV), ...(dshEnv ?? {}) },
     // Only cancels terminal allocation; the running command is not bound to it.
@@ -356,20 +446,20 @@ function pipeProcess(proc: ShellExecution): PipeExecProcess {
 }
 
 /**
- * Accumulate terminal output in delivery order. `read` advances a cursor so
- * consecutive responses never repeat or lose bytes; settlement waits for the
- * output stream to drain so the final poll includes everything the process
- * wrote before exiting.
+ * Accumulate terminal output in delivery order inside a bounded 1 MiB UTF-8
+ * buffer so an unpolled TTY command cannot exhaust host memory. Settlement
+ * waits for the output stream to drain so the final poll includes everything
+ * the process wrote before exiting, and natural background exits automatically
+ * release ConPTY worker handles once drained while keeping buffered output and
+ * exit status readable by a later `write_stdin` poll.
  */
 function terminalProcess(handle: SubprocessTerminalHandle): TerminalExecProcess {
   let status: 'running' | 'completed' | 'killed' = 'running'
   let failure: unknown
   let outcome!: ProcessOutcome
-  let text = ''
-  let cursor = 0
+  const buffer = new BoundedUtf8Buffer(STDOUT_MAX_BYTES)
 
-  handle.output.setEncoding('utf8')
-  handle.output.on('data', (chunk: string) => { text += chunk })
+  handle.output.on('data', (chunk: string | Uint8Array) => { buffer.push(chunk) })
   const drained = finished(handle.output).catch(() => {})
   const exited = handle.done.then(
     value => { outcome = value; status = 'completed' },
@@ -380,17 +470,15 @@ function terminalProcess(handle: SubprocessTerminalHandle): TerminalExecProcess 
     await handle.terminate().catch(() => {})
     await releaseWindowsConptyWorker(handle)
   })()
+  // Release underlying ConPTY worker handles promptly after natural exit +
+  // output drain even if the model never polls the yielded session again.
+  void exited.then(() => drained).then(() => cleanup())
 
   return {
     tty: true,
     exited,
     running: () => status === 'running',
-    read: () => {
-      const delta = cursor === 0 ? text : text.slice(cursor)
-      text = ''
-      cursor = 0
-      return { text: delta, lossy: false }
-    },
+    read: () => buffer.read(),
     write: (chars: string) => handle.write(chars),
     async settle(): Promise<ProcessOutcome> {
       try {
@@ -437,13 +525,14 @@ async function releaseWindowsConptyWorker(handle: SubprocessTerminalHandle): Pro
  */
 async function collect(process: ExecProcess): Promise<CollectedOutput> {
   const first = process.read()
-  if (process.running()) return { text: first.text, lossy: first.lossy, exitCode: undefined }
+  if (process.running()) return { text: first.text, lossy: first.lossy, exitCode: undefined, settled: false }
   const outcome = await process.settle()
   const rest = process.read()
   return {
     text: `${first.text}${rest.text}`,
     lossy: first.lossy || rest.lossy,
-    exitCode: outcome.exitCode ?? undefined,
+    exitCode: resolveExitCode(outcome),
+    settled: true,
   }
 }
 
@@ -454,12 +543,13 @@ async function collect(process: ExecProcess): Promise<CollectedOutput> {
  */
 async function collectStable(process: ExecProcess): Promise<CollectedOutput> {
   const first = await collect(process)
-  if (first.exitCode !== undefined || process.running()) return first
+  if (first.settled || process.running()) return first
   const final = await collect(process)
   return {
     text: `${first.text}${final.text}`,
     lossy: first.lossy || final.lossy,
     exitCode: final.exitCode,
+    settled: final.settled,
   }
 }
 

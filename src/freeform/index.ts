@@ -138,10 +138,11 @@ export function apply(ctx: FreeformContext, config: FreeformConfig = {}): void {
     const live = settings.freeform()
     const key = `${live.enabled ? '1' : '0'}\0${live.codexCatalog ? '1' : '0'}\0${live.rules}`
     if (key !== cachedLiveKey) {
-      cachedLiveKey = key
-      cachedMatcher = live.enabled
+      const nextMatcher = live.enabled
         ? compileConfig(effectiveConfig(config, settings), catalogSlugs)
         : undefined
+      cachedLiveKey = key
+      cachedMatcher = nextMatcher
     }
     return cachedMatcher
   }

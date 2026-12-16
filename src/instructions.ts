@@ -266,7 +266,11 @@ async function readBounded(
 ): Promise<string | undefined> {
   try {
     const size = info.size
-    if (size === undefined) return decodePrefix(await fs.readBytes(target, signal, maxBytes), false)
+    if (size === undefined) {
+      const bytes = await fs.readByteRange(target, { offset: 0, length: maxBytes + 1 }, signal)
+      const clipped = bytes.length > maxBytes
+      return decodePrefix(clipped ? bytes.subarray(0, maxBytes) : bytes, clipped)
+    }
     if (size === 0) return ''
     const bytes = await fs.readByteRange(target, { offset: 0, length: Math.min(size, maxBytes) }, signal)
     return decodePrefix(bytes, size > maxBytes)

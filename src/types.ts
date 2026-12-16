@@ -167,10 +167,14 @@ export interface ToolsNames {
   readonly known: ReadonlySet<string>
 }
 
-/** Tool and scope registry members used by these plugins. */
+/**
+ * Tool and scope registry members used by these plugins.
+ * Note: `names()` is a TypeScript-private runtime method on DSH 0.3.0-rc.2's
+ * `ToolsService` (accessed through a guarded adapter in `surface.ts`).
+ */
 export interface ToolsService {
   register<Args, Value>(definition: ToolDefinition<Args, Value>): () => void
-  names(scope?: unknown): ToolsNames
+  names?(scope?: unknown): ToolsNames
   restrict(filter: { deny?: readonly string[]; allow?: readonly string[] }): () => void
 }
 

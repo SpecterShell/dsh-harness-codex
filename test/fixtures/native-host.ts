@@ -68,9 +68,10 @@ async function installedAnchor(): Promise<string | undefined> {
     for (const executable of candidates) {
       try {
         const shim = await readFile(executable, 'utf8')
-        const pnpmTarget = /cmd-shim-target=(?:"([^"]+)"|'([^']+)'|([^\r\n]+?))[\\/]lib[\\/]bin\.js/.exec(shim)
-        const pnpmRoot = pnpmTarget?.[1] ?? pnpmTarget?.[2] ?? pnpmTarget?.[3]
-        if (pnpmRoot !== undefined) {
+        const pnpmAssign = /cmd-shim-target=([^\r\n]+)/.exec(shim)?.[1]?.trim()
+        const pnpmPath = pnpmAssign?.replace(/^(['"])(.*)\1$/, '$2')
+        if (pnpmPath !== undefined && /[\\/]lib[\\/]bin\.js$/i.test(pnpmPath)) {
+          const pnpmRoot = pnpmPath.replace(/[\\/]lib[\\/]bin\.js$/i, '')
           const manifest = resolve(dirname(executable), pnpmRoot, 'package.json')
           const parsed = JSON.parse(await readFile(manifest, 'utf8')) as { name?: unknown }
           if (parsed.name === '@deepseek-ai/dsh') return manifest

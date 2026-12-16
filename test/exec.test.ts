@@ -178,7 +178,7 @@ await test('interrupts a non-TTY session with Codex’s control-C input', async 
   assert.ok(start.sessionId !== undefined)
   const done = parse(await call(host, 'write_stdin', { session_id: start.sessionId, chars: '\u0003', yield_time_ms: 250 }))
   assert.equal(done.sessionId, undefined)
-  assert.ok(done.exitCode === undefined || done.exitCode !== 0, 'the interrupt ends the process')
+  assert.ok(done.exitCode !== undefined && done.exitCode !== 0, 'the interrupt ends the process with a non-zero exit code')
 })
 
 await test('delivers input to a TTY session and reports its exit code', async t => {
@@ -304,6 +304,66 @@ await test('TTY sessions exit a child Node process cleanly without manual ConPTY
   assert.equal(stderr.trim(), '')
 })
 
+await test('background TTY session that yields and exits naturally cleans up without later polling', { timeout: 20_000 }, async t => {
+  const cwd = await temporary(t)
+  const execUrl = new URL('../src/exec/index.ts', import.meta.url).href
+  const fixtureUrl = new URL('./fixtures/native-host.ts', import.meta.url).href
+  const script = `
+    import { native, mount, mountNativeTools, mountSessions } from ${JSON.stringify(fixtureUrl)};
+    import * as plugin from ${JSON.stringify(execUrl)};
+    const { Context } = await native('cordis');
+    const { LocalSubprocessRuntime } = await native('dsh-subprocess-local');
+    const isWin = process.platform === 'win32';
+    const LocalShell = isWin
+      ? (await native('dsh-pwsh-local')).PwshLocalExecutor
+      : (await native('dsh-bash-local')).LocalBashExecutor;
+    const { SystemPrompt } = await native('dsh-system-prompt');
+    const { SessionProjectionRegistry } = await native('dsh-session-projection');
+    const host = new Context();
+    await mount(host, LocalSubprocessRuntime);
+    await mount(host, LocalShell, { cwd: ${JSON.stringify(cwd)}, graceMs: 100 });
+    await mountSessions(host);
+    await mount(host, SessionProjectionRegistry);
+    await mount(host, SystemPrompt);
+    await mountNativeTools(host);
+    await mount(host, plugin);
+    const execTool = host.tools.get('exec_command');
+    const cmd = isWin ? "Start-Sleep -Milliseconds 600; Write-Output 'BG_DONE'; exit 0" : "sleep 0.6; printf 'BG_DONE\\n'";
+    const out = await execTool.execute({ cmd, workdir: ${JSON.stringify(cwd)}, tty: true, yield_time_ms: 250 }, {
+      callId: 'bg-tty',
+      name: 'exec_command',
+      arguments: {},
+      signal: new AbortController().signal,
+    });
+    if (!out.includes('Process running with session ID')) throw new Error('expected yielded session: ' + out);
+    // Wait for natural exit + drain without polling write_stdin or disposing early.
+    await new Promise(resolve => setTimeout(resolve, 1800));
+    await host.fiber.dispose();
+  `
+  const { stderr } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
+    timeout: 15_000,
+    env: process.env,
+  })
+  assert.equal(stderr.trim(), '')
+})
+
+await test('BoundedUtf8Buffer caps unread TTY bytes, preserves UTF-8 boundaries, and does not repeat reads', () => {
+  const buf = new plugin.BoundedUtf8Buffer(12)
+  buf.push('你好世界') // 12 bytes exact
+  assert.deepEqual(buf.read(), { text: '你好世界', lossy: false })
+  assert.deepEqual(buf.read(), { text: '', lossy: false })
+
+  // Overflow across a multi-byte UTF-8 boundary: keep newest complete characters and set lossy.
+  buf.push('A你好') // 7 bytes
+  buf.push('世界!') // 7 bytes -> total 14 > 12, trims front cleanly without U+FFFD
+  const overflow = buf.read()
+  assert.equal(overflow.lossy, true)
+  assert.ok(!overflow.text.includes('\uFFFD'), `unexpected replacement char: ${overflow.text}`)
+  assert.ok(Buffer.byteLength(overflow.text, 'utf8') <= 12)
+  assert.ok(overflow.text.endsWith('世界!'))
+  assert.deepEqual(buf.read(), { text: '', lossy: false })
+})
+
 await test('read-only sandbox confines exec_command without FullLanguage .NET calls', { timeout: 30_000 }, async t => {
   const cwd = await temporary(t)
   const protectedFile = join(cwd, 'protected.txt')
@@ -330,7 +390,9 @@ await test('read-only sandbox confines exec_command without FullLanguage .NET ca
   try {
     readOut = parse(await call(host, 'exec_command', { cmd: readCmd, workdir: cwd }))
   } catch (error) {
-    if (String(error).includes('SANDBOX_UNAVAILABLE') || String(error).includes('unavailable')) {
+    const code = (error as { code?: unknown; cause?: { code?: unknown } })?.code
+      ?? (error as { cause?: { code?: unknown } })?.cause?.code
+    if (code === 'SANDBOX_UNAVAILABLE' || String(error).includes('SANDBOX_UNAVAILABLE')) {
       t.skip('sandbox backend unavailable on this host')
       return
     }
@@ -342,7 +404,11 @@ await test('read-only sandbox confines exec_command without FullLanguage .NET ca
   const writeCmd = isWin
     ? `Set-Content -LiteralPath '${protectedFile.replaceAll("'", "''")}' -Value 'altered'`
     : `printf altered > ${JSON.stringify(protectedFile)}`
-  const writeOut = parse(await call(host, 'exec_command', { cmd: writeCmd, workdir: cwd }))
+  const writeOut = parse(await call(host, 'exec_command', { cmd: writeCmd, workdir: cwd, yield_time_ms: 10_000 }))
+  assert.equal(writeOut.sessionId, undefined, 'sandboxed write test must settle before assertions')
   assert.equal(await readFile(protectedFile, 'utf8'), 'original')
-  assert.ok(writeOut.exitCode !== 0 || /denied|read-only|permission|not permitted/i.test(writeOut.output))
+  assert.ok(
+    (writeOut.exitCode !== undefined && writeOut.exitCode !== 0)
+    || /denied|read-only|permission|not permitted/i.test(writeOut.output),
+  )
 })

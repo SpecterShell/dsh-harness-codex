@@ -282,3 +282,22 @@ await test('project docs join the user-level instructions in one step', { timeou
   assert.match(messageText(removed[0]!), /no longer apply/)
   assert.deepEqual(await step(6), [], 'the removal notice is not repeated')
 })
+
+await test('unknown file size truncates via readByteRange instead of dropping on FS_TOO_LARGE', async t => {
+  const root = await temporary(t)
+  const realFs = await filesystem(t, root)
+  await mkdir(join(root, '.git'))
+  await writeFile(join(root, 'AGENTS.md'), '0123456789abcdef', 'utf8')
+  const unknownSizeFs = {
+    ...realFs,
+    resolve: realFs.resolve.bind(realFs),
+    readByteRange: realFs.readByteRange.bind(realFs),
+    readBytes: async () => { throw new Error('FS_TOO_LARGE') },
+    stat: async (target: any, signal?: AbortSignal) => {
+      const info = await realFs.stat(target, signal)
+      return info === undefined ? undefined : { ...info, size: undefined }
+    },
+  }
+  const result = await readProjectInstructions({ cwd: root, fs: unknownSizeFs, maxBytes: 8 })
+  assert.deepEqual(result.files.map((file) => file.content), ['01234567'])
+})

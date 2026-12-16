@@ -68,19 +68,29 @@ export function seekSequence(
     if (matched) return index
   }
 
-  // Passes 1-3: pre-normalize the pattern once per pass and memoize each
-  // inspected source line at most once per pass.
+  // Passes 1-3: pre-normalize the pattern once per pass and memoize only the
+  // candidate slice `[first, lines.length)` (skipping array allocation when only
+  // one candidate exists, e.g. `eof=true`).
+  const singleCandidate = first === last
   for (const normalize of FUZZY_PASSES) {
     const expected = pattern.map(normalize)
-    const normalizedLines = new Array<string | undefined>(lines.length)
+    const normalizedLines = singleCandidate ? undefined : new Array<string | undefined>(lines.length - first)
     for (let index = first; index <= last; index += 1) {
       let matched = true
       for (let offset = 0; offset < expected.length; offset += 1) {
         const lineIndex = index + offset
-        let actual = normalizedLines[lineIndex]
-        if (actual === undefined) {
+        let actual: string
+        if (normalizedLines === undefined) {
           actual = normalize(lines[lineIndex] as string)
-          normalizedLines[lineIndex] = actual
+        } else {
+          const slot = lineIndex - first
+          const cached = normalizedLines[slot]
+          if (cached === undefined) {
+            actual = normalize(lines[lineIndex] as string)
+            normalizedLines[slot] = actual
+          } else {
+            actual = cached
+          }
         }
         if (actual !== expected[offset]) {
           matched = false
