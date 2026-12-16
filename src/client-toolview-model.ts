@@ -44,13 +44,13 @@ export interface ResultBlock {
 export type ToolBlock = StreamingBlock | ResultBlock
 
 /** Codex's settled-process marker (`ExecCommandToolOutput::response_text`). */
-const EXIT_PATTERN = /^Process exited with code (-?\d+)$/m
+const EXIT_PATTERN = /^Process exited with code (-?\d+)\r?$/m
 /** Codex's still-running marker; the session id feeds later write_stdin calls. */
-const SESSION_PATTERN = /^Process running with session ID (\d+)$/m
+const SESSION_PATTERN = /^Process running with session ID (\d+)\r?$/m
 /** Codex's wall-clock line, always present in the header. */
-const WALL_PATTERN = /^Wall time: ([\d.]+) seconds$/m
-/** The header/body separator Codex always ends the header with. */
-const OUTPUT_PATTERN = /\nOutput:\n/
+const WALL_PATTERN = /^Wall time: ([\d.]+) seconds\r?$/m
+/** The header/body separator Codex always ends the header with (LF or CRLF). */
+const OUTPUT_PATTERN = /(?:^|\r?\n)Output:\r?\n/
 
 /** The first line of a possibly multi-line text. */
 export function firstLine(text: string): string {
@@ -83,11 +83,13 @@ export interface ProcessStatus {
  * @returns the output body and any status the header carried.
  */
 export function parseProcessStatus(text: string): ProcessStatus {
-  const exit = EXIT_PATTERN.exec(text)
-  const session = SESSION_PATTERN.exec(text)
-  const wall = WALL_PATTERN.exec(text)
   const marker = OUTPUT_PATTERN.exec(text)
-  const output = marker === null ? text : text.slice(marker.index + marker[0].length)
+  if (marker === null) return { output: text }
+  const header = text.slice(0, marker.index)
+  const output = text.slice(marker.index + marker[0].length)
+  const exit = EXIT_PATTERN.exec(header)
+  const session = SESSION_PATTERN.exec(header)
+  const wall = WALL_PATTERN.exec(header)
   return {
     output,
     ...exit?.[1] !== undefined ? { exitCode: Number(exit[1]) } : {},

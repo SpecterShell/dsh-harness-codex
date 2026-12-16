@@ -375,38 +375,45 @@ function terminalProcess(handle: SubprocessTerminalHandle): TerminalExecProcess 
     value => { outcome = value; status = 'completed' },
     (error: unknown) => { failure = error; status = 'killed' },
   )
+  let cleanupPromise: Promise<void> | undefined
+  const cleanup = (): Promise<void> => cleanupPromise ??= (async () => {
+    await handle.terminate().catch(() => {})
+    await releaseWindowsConptyWorker(handle)
+  })()
 
   return {
     tty: true,
     exited,
     running: () => status === 'running',
     read: () => {
-      const delta = text.slice(cursor)
-      if (text.length > STDOUT_MAX_BYTES) {
-        text = text.slice(cursor)
-        cursor = 0
-      } else {
-        cursor = text.length
-      }
+      const delta = cursor === 0 ? text : text.slice(cursor)
+      text = ''
+      cursor = 0
       return { text: delta, lossy: false }
     },
     write: (chars: string) => handle.write(chars),
     async settle(): Promise<ProcessOutcome> {
-      await exited
-      if (failure !== undefined) throw failure
-      await drained
-      // On Windows ConPTY, explicitly terminating the settled handle and
-      // releasing node-pty's conout worker prevents leaked worker threads/pipes.
-      await handle.terminate().catch(() => {})
-      await releaseWindowsConptyWorker(handle)
-      return { exitCode: outcome.exitCode, signal: outcome.signal }
+      try {
+        await exited
+        if (failure !== undefined) throw failure
+        await drained
+        return { exitCode: outcome.exitCode, signal: outcome.signal }
+      } finally {
+        await cleanup()
+      }
     },
     kill: () => {
-      void handle.terminate().catch(() => {}).then(() => releaseWindowsConptyWorker(handle))
+      void cleanup()
     },
   }
 }
 
+/**
+ * Compatibility teardown for Windows ConPTY under DSH 0.3.0-rc.2:
+ * `dsh-subprocess-local`'s `handle.terminate()` leaves node-pty's conout worker
+ * thread and sockets open after normal exit, keeping the Node event loop alive.
+ * Isolated here so it degrades silently once upstream closes them natively.
+ */
 async function releaseWindowsConptyWorker(handle: SubprocessTerminalHandle): Promise<void> {
   if (process.platform !== 'win32') return
   const agent = (handle as {

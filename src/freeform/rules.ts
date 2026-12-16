@@ -16,9 +16,18 @@ export interface FreeformRule {
   model?: string
 }
 
+/** Pre-compiled matcher predicate for one glob field. */
+type PatternPredicate = (value: string) => boolean
+
+/** One compiled provider/model rule ready for request-time matching. */
+export interface CompiledRule extends FreeformRule {
+  matchProvider?: PatternPredicate
+  matchModel?: PatternPredicate
+}
+
 /** The compiled form the bridge consults on every request. */
 export interface Matcher {
-  rules: FreeformRule[]
+  rules: CompiledRule[]
   catalogSlugs: readonly string[]
 }
 
@@ -29,11 +38,13 @@ export interface RuleConfig {
   codexCatalog?: unknown
 }
 
-/** `*` is the only glob metacharacter, and it matches any run of characters. */
-function glob(pattern: string, value: string): boolean {
-  if (pattern === '*') return true
+/** Compile a glob pattern (`*` matches any run of characters) into a reusable predicate. */
+function compileGlob(pattern: string): PatternPredicate {
+  if (pattern === '*') return () => true
+  if (!pattern.includes('*')) return value => value === pattern
   const source = pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')
-  return new RegExp(`^${source}$`).test(value)
+  const regex = new RegExp(`^${source}$`)
+  return value => regex.test(value)
 }
 
 /**
@@ -93,7 +104,11 @@ export function compileConfig(
     }
   }
   const codexCatalog = config.codexCatalog === true
-  const validRules = rules as FreeformRule[]
+  const validRules = (rules as FreeformRule[]).map((rule): CompiledRule => ({
+    ...rule,
+    ...(rule.provider === undefined ? {} : { matchProvider: compileGlob(rule.provider) }),
+    ...(rule.model === undefined ? {} : { matchModel: compileGlob(rule.model) }),
+  }))
   if (validRules.length === 0 && !codexCatalog) return undefined
   return { rules: validRules, catalogSlugs: codexCatalog ? catalogSlugs : [] }
 }
@@ -107,7 +122,7 @@ export function compileConfig(
  */
 export function matches(matcher: Matcher, provider: string, model: string): boolean {
   if (matcher.rules.some(rule =>
-    (rule.provider === undefined || glob(rule.provider, provider))
-    && (rule.model === undefined || glob(rule.model, model)))) return true
+    (rule.matchProvider === undefined || rule.matchProvider(provider))
+    && (rule.matchModel === undefined || rule.matchModel(model)))) return true
   return matcher.catalogSlugs.length > 0 && matchCatalogSlug(matcher.catalogSlugs, model) !== undefined
 }

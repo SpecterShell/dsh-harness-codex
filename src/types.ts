@@ -161,16 +161,16 @@ export interface WriteStdinArgs {
   max_output_tokens?: number
 }
 
-/** The visible names and restriction operation used by the surface plugin. */
-export interface ToolsView {
-  readonly restrictableNames: ReadonlySet<string>
+/** The restrictable and known tool names reported by DSH 0.3.x `tools.names()`. */
+export interface ToolsNames {
+  readonly restrictable: ReadonlySet<string>
+  readonly known: ReadonlySet<string>
 }
 
 /** Tool and scope registry members used by these plugins. */
 export interface ToolsService {
   register<Args, Value>(definition: ToolDefinition<Args, Value>): () => void
-  view?(scope?: unknown): ToolsView
-  getAll?(scope?: unknown): readonly { readonly name: string }[]
+  names(scope?: unknown): ToolsNames
   restrict(filter: { deny?: readonly string[]; allow?: readonly string[] }): () => void
 }
 

@@ -477,3 +477,108 @@ await test('the codex presets expose the Codex tools and their own additions to 
   assert.deepEqual(agentPrompt.tools.map((tool: HostValue) => tool.name).sort(), [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort())
   t.diagnostic(JSON.stringify({ scope: 'agent', assembly: agentPrompt }))
 })
+
+await test('surface preserves existing restriction if restrict() throws and warns when deny names run_code', async () => {
+  let activeDeny: readonly string[] | undefined
+  let disposedCount = 0
+  let failNext = false
+  const warnings: string[] = []
+  let onChange: (() => void) | undefined
+  let onSettings: (() => void) | undefined
+  const known = new Set(['read', 'write'])
+  const ctx: HostValue = {
+    logger: { info() {}, warn(msg: string) { warnings.push(msg) } },
+    get() { return undefined },
+    on(event: string, listener: () => void) {
+      if (event === 'tools/change') onChange = listener
+      if (event === 'settings/document-updated') onSettings = listener
+      return () => {}
+    },
+    tools: {
+      names: () => ({ restrictable: known, known }),
+      restrict({ deny }: { deny?: readonly string[] }) {
+        if (failNext) throw new Error('restrict boom')
+        activeDeny = deny
+        return () => { disposedCount += 1 }
+      },
+    },
+  }
+  codexSurface.apply(ctx, {})
+  assert.deepEqual(activeDeny, ['read', 'write'])
+  assert.equal(disposedCount, 0)
+
+  known.add('bash')
+  failNext = true
+  assert.throws(() => onChange?.(), /restrict boom/)
+  assert.equal(disposedCount, 0, 'failed restrict() must not dispose previous restriction')
+  assert.deepEqual(activeDeny, ['read', 'write'])
+
+  failNext = false
+  onChange?.()
+  assert.equal(disposedCount, 1)
+  assert.deepEqual(activeDeny, ['bash', 'read', 'write'])
+
+  // Explicit run_code in deny logs a warning and never passes run_code to restrict().
+  let denyOnlyCapture: readonly string[] | undefined
+  let denyOnlyChangeRegistered = false
+  codexSurface.apply({
+    logger: { info() {}, warn(msg: string) { warnings.push(msg) } },
+    get() { return undefined },
+    on(event: string) {
+      if (event === 'tools/change') denyOnlyChangeRegistered = true
+      return () => {}
+    },
+    tools: {
+      register: () => () => {},
+      names: () => ({ restrictable: new Set(), known: new Set() }),
+      restrict({ deny }: { deny?: readonly string[] }) {
+        denyOnlyCapture = deny
+        return () => {}
+      },
+    },
+  } as HostValue, { deny: ['read', 'run_code'] })
+  assert.deepEqual(denyOnlyCapture, ['read'])
+  assert.equal(denyOnlyChangeRegistered, false, 'deny-only mode skips unnecessary tools/change subscription')
+  assert.ok(warnings.some(msg => msg.includes('run_code')))
+  void onSettings
+})
+
+await test('persona strips DSH harness dev contexts in strict mode and keeps them when suppressHarnessContext is false', async () => {
+  const host = new Context()
+  try {
+    await mountSessions(host)
+    await mount(host, SessionProjectionRegistry)
+    await mount(host, SystemPrompt, { includeHarnessIdentity: false })
+    host.systemPrompt.context({ name: 'harness:source', order: 200, text: 'DSH checkout path', interpolate: false })
+    host.systemPrompt.context({ name: 'app:web-surface', order: 210, text: 'DSH web URL', interpolate: false })
+    host.systemPrompt.context({ name: 'custom:runtime', order: 220, text: 'Keep me', interpolate: false })
+
+    const strictKey = { id: 'strict' }
+    const creatorKey = { id: 'creator' }
+    let strictScope: HostValue
+    let creatorScope: HostValue
+    await mount(host, {
+      name: 'persona-context-scopes',
+      inject: ['systemPrompt'],
+      async apply(ctx: HostValue) {
+        const s = createScope(ctx, strictKey)
+        s.ctx.plugin(codexPersona, { complete: true })
+        await s.ctx.fiber.await()
+        strictScope = scopeOf(s.ctx)
+
+        const c = createScope(ctx, creatorKey)
+        c.ctx.plugin(codexPersona, { complete: true, suppressHarnessContext: false })
+        await c.ctx.fiber.await()
+        creatorScope = scopeOf(c.ctx)
+      },
+    })
+
+    const strictNames = (await host.systemPrompt.assemble({ scope: strictScope })).contexts.map((c: HostValue) => c.name)
+    assert.deepEqual(strictNames, ['custom:runtime'])
+
+    const creatorNames = (await host.systemPrompt.assemble({ scope: creatorScope })).contexts.map((c: HostValue) => c.name)
+    assert.deepEqual(creatorNames, ['harness:source', 'app:web-surface', 'custom:runtime'])
+  } finally {
+    await host.fiber.dispose()
+  }
+})

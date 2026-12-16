@@ -10,9 +10,14 @@
  */
 import { readFileSync } from 'node:fs'
 
+let cachedCatalogIndex: Readonly<Record<string, string>> | undefined
+
 /** Parse the shipped slug-to-prompt index, in catalog order. */
-export function loadCatalogIndex(): Record<string, string> {
-  return JSON.parse(readFileSync(new URL('../prompts/codex/models.json', import.meta.url), 'utf8'))
+export function loadCatalogIndex(): Readonly<Record<string, string>> {
+  cachedCatalogIndex ??= Object.freeze(
+    JSON.parse(readFileSync(new URL('../prompts/codex/models.json', import.meta.url), 'utf8')) as Record<string, string>,
+  )
+  return cachedCatalogIndex
 }
 
 /**
@@ -29,7 +34,7 @@ export function slugCandidates(model: string): string[] {
  * @returns the matched catalog slug, or undefined when none prefixes it.
  */
 export function matchCatalogSlug(slugs: Iterable<string>, model: string): string | undefined {
-  const catalog = [...slugs]
+  const catalog = Array.isArray(slugs) ? slugs as readonly string[] : [...slugs]
   for (const candidate of slugCandidates(model)) {
     let best: string | undefined
     for (const slug of catalog) {

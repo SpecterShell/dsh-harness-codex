@@ -9,10 +9,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { native, mount, mountNativeTools, mountSessions, temporary } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
+
+const execFileAsync = promisify(execFile)
 
 const { Context } = await native('cordis')
 const { LocalSubprocessRuntime } = await native('dsh-subprocess-local')
@@ -247,4 +251,98 @@ await test('disposal kills every live process', async t => {
 
   await fiber.dispose()
   await waitForProcessGone(pid)
+})
+
+await test('reports non-zero native process exits on both pipe and TTY paths', async t => {
+  const { host, cwd } = await runtime(t)
+  const cmd = `${JSON.stringify(process.execPath)} -e "process.exit(7)"`
+  const pwshCmd = `& ${cmd}`
+  const pipeResult = parse(await call(host, 'exec_command', { cmd: isWin ? pwshCmd : cmd, workdir: cwd }))
+  assert.ok(pipeResult.exitCode !== undefined && pipeResult.exitCode !== 0, `expected non-zero pipe exit, got ${pipeResult.exitCode}`)
+  const ttyResult = parse(await call(host, 'exec_command', { cmd: isWin ? pwshCmd : cmd, workdir: cwd, tty: true, yield_time_ms: 5000 }))
+  assert.ok(ttyResult.exitCode !== undefined && ttyResult.exitCode !== 0, `expected non-zero tty exit, got ${ttyResult.exitCode}`)
+})
+
+await test('TTY sessions exit a child Node process cleanly without manual ConPTY cleanup', { timeout: 20_000 }, async t => {
+  const cwd = await temporary(t)
+  const execUrl = new URL('../src/exec/index.ts', import.meta.url).href
+  const fixtureUrl = new URL('./fixtures/native-host.ts', import.meta.url).href
+  const script = `
+    import { native, mount, mountNativeTools, mountSessions } from ${JSON.stringify(fixtureUrl)};
+    import * as plugin from ${JSON.stringify(execUrl)};
+    const { Context } = await native('cordis');
+    const { LocalSubprocessRuntime } = await native('dsh-subprocess-local');
+    const isWin = process.platform === 'win32';
+    const LocalShell = isWin
+      ? (await native('dsh-pwsh-local')).PwshLocalExecutor
+      : (await native('dsh-bash-local')).LocalBashExecutor;
+    const { SystemPrompt } = await native('dsh-system-prompt');
+    const { SessionProjectionRegistry } = await native('dsh-session-projection');
+    const host = new Context();
+    await mount(host, LocalSubprocessRuntime);
+    await mount(host, LocalShell, { cwd: ${JSON.stringify(cwd)}, graceMs: 100 });
+    await mountSessions(host);
+    await mount(host, SessionProjectionRegistry);
+    await mount(host, SystemPrompt);
+    await mountNativeTools(host);
+    await mount(host, plugin);
+    const execTool = host.tools.get('exec_command');
+    const cmd = isWin ? "Write-Output 'TTY_CLEAN'; exit 0" : "printf 'TTY_CLEAN\\n'";
+    const out = await execTool.execute({ cmd, workdir: ${JSON.stringify(cwd)}, tty: true, yield_time_ms: 5000 }, {
+      callId: 'clean-tty',
+      name: 'exec_command',
+      arguments: {},
+      signal: new AbortController().signal,
+    });
+    if (!out.includes('TTY_CLEAN')) throw new Error('missing output: ' + out);
+    await host.fiber.dispose();
+  `
+  const { stderr } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
+    timeout: 15_000,
+    env: process.env,
+  })
+  assert.equal(stderr.trim(), '')
+})
+
+await test('read-only sandbox confines exec_command without FullLanguage .NET calls', { timeout: 30_000 }, async t => {
+  const cwd = await temporary(t)
+  const protectedFile = join(cwd, 'protected.txt')
+  await writeFile(protectedFile, 'original')
+  const host = new Context()
+  t.after(() => host.fiber.dispose())
+  const { SandboxPolicyService } = await native('dsh-sandbox-policy')
+  const { LocalSandboxProvider } = await native('dsh-sandbox-local')
+  const SandboxShellExecutor = isWin
+    ? (await native('dsh-pwsh-sandbox')).SandboxPwshExecutor
+    : (await native('dsh-bash-sandbox')).SandboxBashExecutor
+  await mount(host, LocalSubprocessRuntime)
+  await mount(host, SandboxPolicyService, { mode: 'read-only', workspaceRoot: cwd })
+  await mount(host, LocalSandboxProvider)
+  await mount(host, SandboxShellExecutor, { cwd, graceMs: 100 })
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
+  await mount(host, SystemPrompt)
+  await mountNativeTools(host)
+  await mount(host, plugin)
+
+  const readCmd = isWin ? "Write-Output 'CONSTRAINED_OK'" : "printf 'CONSTRAINED_OK\\n'"
+  let readOut: ParsedResponse
+  try {
+    readOut = parse(await call(host, 'exec_command', { cmd: readCmd, workdir: cwd }))
+  } catch (error) {
+    if (String(error).includes('SANDBOX_UNAVAILABLE') || String(error).includes('unavailable')) {
+      t.skip('sandbox backend unavailable on this host')
+      return
+    }
+    throw error
+  }
+  assert.equal(readOut.exitCode, 0)
+  assert.match(readOut.output, /CONSTRAINED_OK/)
+
+  const writeCmd = isWin
+    ? `Set-Content -LiteralPath '${protectedFile.replaceAll("'", "''")}' -Value 'altered'`
+    : `printf altered > ${JSON.stringify(protectedFile)}`
+  const writeOut = parse(await call(host, 'exec_command', { cmd: writeCmd, workdir: cwd }))
+  assert.equal(await readFile(protectedFile, 'utf8'), 'original')
+  assert.ok(writeOut.exitCode !== 0 || /denied|read-only|permission|not permitted/i.test(writeOut.output))
 })

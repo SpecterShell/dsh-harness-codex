@@ -154,8 +154,9 @@ await test('the surface row merges the settings allow list and re-syncs on a set
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const restrictions: string[][] = []
+  const known = new Set(['apply_patch', 'exec_command', 'host_tool', 'ui_tool'])
   const fakeTools = {
-    view: () => ({ restrictableNames: new Set(['apply_patch', 'exec_command', 'host_tool', 'ui_tool']) }),
+    names: () => ({ restrictable: known, known }),
     restrict: (filter: { deny?: readonly string[] }) => {
       restrictions.push([...(filter.deny ?? [])])
       return () => {}

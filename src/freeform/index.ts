@@ -123,6 +123,28 @@ export function apply(ctx: FreeformContext, config: FreeformConfig = {}): void {
   let instance: BridgeInstance | undefined
   let disposeBridge: (() => void) | undefined
   let warned = false
+  let cachedLiveKey: string | undefined
+  let cachedMatcher: Matcher | undefined
+
+  /** Resolve and cache the compiled matcher for the current live settings. */
+  const currentMatcher = (): Matcher | undefined => {
+    if (settings === undefined) {
+      if (cachedLiveKey === undefined) {
+        cachedLiveKey = 'static'
+        cachedMatcher = compileConfig(config, catalogSlugs)
+      }
+      return cachedMatcher
+    }
+    const live = settings.freeform()
+    const key = `${live.enabled ? '1' : '0'}\0${live.codexCatalog ? '1' : '0'}\0${live.rules}`
+    if (key !== cachedLiveKey) {
+      cachedLiveKey = key
+      cachedMatcher = live.enabled
+        ? compileConfig(effectiveConfig(config, settings), catalogSlugs)
+        : undefined
+    }
+    return cachedMatcher
+  }
 
   /** Undo the adapter patch when the live setting turns the bridge off. */
   const deactivate = (): void => {
@@ -133,9 +155,15 @@ export function apply(ctx: FreeformContext, config: FreeformConfig = {}): void {
 
   /** Read the live config and install the adapter patch when it is enabled. */
   const activate = (): void => {
-    if (instance !== undefined) return
-    const effective = effectiveConfig(config, settings)
-    const matcher: Matcher | undefined = compileConfig(effective, catalogSlugs)
+    const matcher = currentMatcher()
+    if (instance !== undefined) {
+      if (matcher === undefined) {
+        deactivate()
+        return
+      }
+      instance.matcher = matcher
+      return
+    }
     if (matcher === undefined) {
       if (!warned) {
         warned = true
@@ -153,12 +181,10 @@ export function apply(ctx: FreeformContext, config: FreeformConfig = {}): void {
       version: piAiVersion(),
       signals: new WeakSet(),
       warned: new Set(),
-      // Rules are read on every request: a settings save recompiles them
-      // without touching the already installed prototype patch.
+      // Rules follow live settings without reinstalling the prototype patch,
+      // and the compiled matcher is cached until the settings values change.
       matches: (provider, model) => {
-        const live = effectiveConfig(config, settings)
-        if (live.enabled !== true) return false
-        const current = compileConfig(live, catalogSlugs)
+        const current = currentMatcher()
         return current !== undefined && matches(current, provider, model)
       }
     }
@@ -168,8 +194,13 @@ export function apply(ctx: FreeformContext, config: FreeformConfig = {}): void {
 
   /** Follow the current setting; a no-op while already in that state. */
   const sync = (): void => {
-    if (effectiveConfig(config, settings).enabled === true) activate()
-    else deactivate()
+    const enabled = settings === undefined ? config.enabled === true : settings.freeform().enabled === true
+    if (enabled) activate()
+    else {
+      cachedLiveKey = undefined
+      cachedMatcher = undefined
+      deactivate()
+    }
   }
 
   // The effect owns the undo: unloading the row restores the prototype once the

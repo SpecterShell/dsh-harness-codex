@@ -60,6 +60,12 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
   if (denyOnly !== undefined && (!Array.isArray(denyOnly) || denyOnly.some((tool) => typeof tool !== 'string'))) {
     throw new TypeError('preset-surface: deny must be an array of tool names')
   }
+  if (denyOnly?.includes('run_code')) {
+    ctx.logger.warn('preset-surface: ignoring reserved PTC tool "run_code" in deny list because DSH forbids restricting it')
+  }
+  const configuredDeny = denyOnly === undefined
+    ? undefined
+    : [...new Set(denyOnly.filter((tool) => tool !== 'run_code'))]
   let masked: string[] = []
   let dispose: (() => void) | undefined
   let syncing = false
@@ -71,50 +77,33 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
    * row's list. It is read here, not captured once, so a saved setting is
    * picked up the next time the mask is recomputed.
    *
-   * With `deny` configured the mask is exactly those names; unknown names are
-   * dropped because a row can be platform-disabled. Without it every known
-   * host tool is masked. Either way the list is intersected with the current
-   * registry view, so a tool that registers later is picked up when its name
-   * is in the set.
-   *
-   * `restrict()` emits `tools/change` like any other layer mutation, so the
-   * listener would otherwise dispose and reinstall its own mask forever. That
-   * echo is not a change to react to. An empty deny set installs nothing:
-   * `restrict({ deny: [] })` would add a no-op layer and another change.
+   * With `deny` configured the mask is those explicit names (DSH 0.3.x
+   * `restrict({ deny })` accepts unoffered names directly). Without it, every
+   * inherited restrictable name from `ctx.tools.names().restrictable` is
+   * masked. The new restriction is installed before disposing the previous one
+   * so a failed `restrict()` call never drops active isolation.
    */
   const sync = (): void => {
     if (syncing) return
     const liveAllowed = ctx.get('codexSettings')?.surfaceAllow() ?? []
     const allowed = new Set([...rowAllowed, ...liveAllowed])
     let deny: string[]
-    if (typeof ctx.tools.view === 'function') {
-      const known = ctx.tools.view().restrictableNames
-      deny = (denyOnly === undefined
-        ? [...known].filter((tool) => tool !== 'run_code' && !allowed.has(tool))
-        : denyOnly.filter((tool) => known.has(tool) && tool !== 'run_code' && !allowed.has(tool))
-      ).sort()
-    } else if (denyOnly !== undefined) {
-      // DSH 0.3.x restrict({ deny }) accepts unoffered names directly, so the
-      // mask stays active even before a tool registers or before the root mounts.
-      deny = denyOnly.filter((tool) => tool !== 'run_code' && !allowed.has(tool)).sort()
+    if (configuredDeny !== undefined) {
+      deny = configuredDeny.filter((tool) => !allowed.has(tool)).sort()
     } else {
-      let known: readonly { readonly name: string }[]
-      try {
-        known = ctx.tools.getAll?.() ?? []
-      } catch {
-        // The unscoped root may not be mounted yet; tools/change will re-run sync.
-        return
-      }
-      deny = [...new Set(known.map((tool) => tool.name))]
+      const known = ctx.tools.names().restrictable
+      deny = [...known]
         .filter((tool) => tool !== 'run_code' && !allowed.has(tool))
         .sort()
     }
     if (deny.length === masked.length && deny.every((tool, index) => tool === masked[index])) return
     syncing = true
     try {
-      dispose?.()
-      dispose = deny.length === 0 ? undefined : ctx.tools.restrict({ deny })
+      const previous = dispose
+      const next = deny.length === 0 ? undefined : ctx.tools.restrict({ deny })
+      dispose = next
       masked = deny
+      previous?.()
     } finally {
       syncing = false
     }
@@ -122,7 +111,10 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
 
   // `restrict()` attaches its layer effect to this plugin's fiber, so unloading
   // the preset lifts the mask; the disposer is retained only to replace it.
-  ctx.on('tools/change', sync)
+  // In deny-only mode the deny list is independent of late tool registrations.
+  if (configuredDeny === undefined) {
+    ctx.on('tools/change', sync)
+  }
   // A saved settings form changes the allow list without touching the tool
   // registry, so the registry event alone would leave the mask stale.
   ctx.on('settings/document-updated', sync)
