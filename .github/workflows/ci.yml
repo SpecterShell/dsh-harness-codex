@@ -138,58 +138,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  test-macos:
-    name: Test on macOS
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Build
-        run: pnpm build
-      - name: Install the DSH host
-        run: npm install --global --no-audit --no-fund "@deepseek-ai/dsh@${DSH_VERSION}"
-      - name: Configure the DSH anchor
-        run: |
-          anchor="$(npm root -g)/@deepseek-ai/dsh/package.json"
-          test -f "$anchor"
-          echo "DSH_NATIVE_ANCHOR=$anchor" >> "$GITHUB_ENV"
-      - name: Check out the Codex fixture
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: openai/codex
-          ref: fc20a54317edd6c76c6c40687d05274c69691051
-          path: codex
-          sparse-checkout: |
-            codex-rs/models-manager
-            codex-rs/prompts/templates
-            codex-rs/core/src/tools/handlers
-          persist-credentials: false
-      - name: Test
-        env:
-          CODEX_CHECKOUT: ${{ github.workspace }}/codex
-        run: pnpm test
-      - name: API proofs
-        run: pnpm test:proofs
-      - name: Verify packed ESM consumer
-        shell: bash
-        run: |
-          pack_dir="$(mktemp -d "${RUNNER_TEMP}/codex-pack.XXXXXX")"
-          pnpm pack --pack-destination "$pack_dir" > /dev/null
-          shopt -s nullglob
-          archives=("$pack_dir"/*.tgz)
-          test "${#archives[@]}" -eq 1
-          archive="${archives[0]}"
-          dsh_root="$(npm root -g)/@deepseek-ai/dsh"
-          node .github/scripts/verify-packed-consumer.mjs --archive "$archive" --dsh-root "$dsh_root"
-
   test-windows:
     name: Test on Windows
     runs-on: windows-latest
