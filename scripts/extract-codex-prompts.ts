@@ -10,7 +10,7 @@
  * prompt and summary prefix. Every shipped prompt can then be refreshed from a
  * newer Codex checkout.
  *
- * Expected Codex commit: ca21fe65d18a9b6326759fb4263c65dfbb645aa5.
+ * Expected Codex commit: fc20a54317edd6c76c6c40687d05274c69691051.
  *
  * Usage: node scripts/extract-codex-prompts.ts <codex-checkout> [out-dir]
  */

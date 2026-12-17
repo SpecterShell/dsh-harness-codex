@@ -41,6 +41,8 @@ test('persona follows the Codex model mapping and keeps other models original', 
   })
 
   const cases: Array<[string, string] | [string, string, string]> = [
+    ['gpt-6.3-astra', 'codex/gpt-6.3-astra.md'],
+    ['openai/gpt-6.3-astra', 'codex/gpt-6.3-astra.md'],
     ['gpt-6.1-sol', 'codex/gpt-6.1-sol.md'],
     ['gpt-5.6-sol', 'codex/gpt-5.6-sol.md'],
     ['gpt-6-astra', 'codex/gpt-6-astra.md'],
@@ -116,6 +118,12 @@ test('extraction script reproduces the shipped Codex prompts', {
 
   const committed = fileURLToPath(new URL('../prompts/codex/', import.meta.url))
   const generated = (await readdir(out)).sort()
+  // Also verify WINDOWS_SHELL_GUIDANCE matches upstream shell_spec.rs verbatim (P3-01).
+  const { WINDOWS_SHELL_GUIDANCE } = await import('../src/exec/index.ts')
+  const shellSpecRs = (await readFile(join(codexCheckout, 'codex-rs/core/src/tools/handlers/shell_spec.rs'), 'utf8')).replaceAll('\r\n', '\n')
+  const guidanceMatch = /fn windows_shell_guidance\(\)\s*->\s*&'static str\s*\{\s*r#"([\s\S]*?)"#\s*\}/u.exec(shellSpecRs)
+  assert.ok(guidanceMatch, 'windows_shell_guidance() found in pinned shell_spec.rs')
+  assert.equal(WINDOWS_SHELL_GUIDANCE, guidanceMatch[1], 'WINDOWS_SHELL_GUIDANCE matches upstream shell_spec.rs verbatim')
   assert.deepEqual(
     generated,
     (await readdir(committed)).filter(name => name !== 'LICENSE').sort()

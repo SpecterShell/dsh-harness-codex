@@ -1,6 +1,6 @@
 This product includes system prompt text copied verbatim from OpenAI Codex
 (https://github.com/openai/codex), commit
-ca21fe65d18a9b6326759fb4263c65dfbb645aa5. That code is licensed under the
+fc20a54317edd6c76c6c40687d05274c69691051. That code is licensed under the
 Apache License, Version 2.0.
 
 Files under prompts/codex/ and their upstream sources:
@@ -13,6 +13,8 @@ Files under prompts/codex/ and their upstream sources:
     codex-rs/models-manager/models.json (gpt-6.1-sol)
   prompts/codex/gpt-6.2-sol.md
     codex-rs/models-manager/models.json (gpt-6.2-sol, gpt-6.2-astra)
+  prompts/codex/gpt-6.3-astra.md
+    codex-rs/models-manager/models.json (gpt-6.3-astra)
   prompts/codex/gpt-6-astra.md
     codex-rs/models-manager/models.json (gpt-6-astra, gpt-6.1-terra)
   prompts/codex/gpt-6-luna.md
@@ -43,8 +45,11 @@ ca21fe65d18a9b6326759fb4263c65dfbb645aa5:
     codex-rs/core/assets/tools/apply_patch.lark
 
 The exact freeform tool description sent by the bridge is copied from
-codex-rs/core/src/tools/handlers/apply_patch_spec.rs in that commit. That code
-is licensed under the Apache License, Version 2.0.
+codex-rs/core/src/tools/handlers/apply_patch_spec.rs, and the Windows
+PowerShell safety rules in src/exec/index.ts (`WINDOWS_SHELL_GUIDANCE`) are
+copied from codex-rs/core/src/tools/handlers/shell_spec.rs
+(`windows_shell_guidance`) in commit fc20a54317edd6c76c6c40687d05274c69691051.
+That code is licensed under the Apache License, Version 2.0.
 
 The review-agent skill under skills/review-agent/ is adapted from OpenAI Codex,
 commit ca21fe65d18a9b6326759fb4263c65dfbb645aa5:

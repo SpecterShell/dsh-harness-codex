@@ -32,6 +32,7 @@ const { applyEntryPatches } = await native('cordis-plugin-include')
 const { loadOverlayPatches } = await native('dsh-app-boot')
 const { SystemPrompt, renderPrompt } = await native('dsh-system-prompt')
 const { ToolsService } = await native('dsh-tools')
+const { ToolStep } = await native('dsh-tools/pipeline')
 const { createScope, scopeOf } = await native('dsh-scope')
 const executor = await native('dsh-tool-registry-native')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
@@ -242,7 +243,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   await mount(host, subagentFork, { providerName: 'fork' })
   await mount(host, SandboxPolicyService, { mode: 'danger-full-access', workspaceRoot: root })
   await mount(host, LocalSandboxProvider)
-  await mount(host, NodePtcRuntime)
+  await mount(host, NodePtcRuntime, { executionMode: 'per-call' })
   // The real compaction engine needs a provider to exist; no request is made.
   await mount(host, {
     name: 'preset-test-llm',
@@ -476,6 +477,114 @@ await test('the codex presets expose the Codex tools and their own additions to 
   assert.deepEqual(assemblyData(await host.systemPrompt.assemble({ scope: agentScope, agent })), assemblyData(agentPrompt))
   assert.deepEqual(agentPrompt.tools.map((tool: HostValue) => tool.name).sort(), [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort())
   t.diagnostic(JSON.stringify({ scope: 'agent', assembly: agentPrompt }))
+
+  // PTC preset: verify persona config (`complete: false`, `suppressHarnessContext: true`),
+  // harness context suppression, PTC SDK generation, permitted-tool invocation via `run_code`,
+  // and absence of denied built-ins from the PTC SDK.
+  const ptcRow = rows.find((row: HostValue) => row.id === 'preset-codex-ptc')
+  const ptcPersonaRow = ptcRow.config.plugins.find((plugin: HostValue) => plugin.id === 'persona')
+  assert.equal(ptcPersonaRow.config.complete, false)
+  assert.equal(ptcPersonaRow.config.suppressHarnessContext, true)
+  // Approved capability matrix: PTC omits `tool-skill` from its own preset plugins (unlike strict/extended/creator).
+  assert.equal(
+    ptcRow.config.plugins.some((plugin: HostValue) => plugin.id === 'tool-skill' || plugin.name === '@deepseek-ai/dsh-tool-skill'),
+    false,
+    'codex-ptc must omit preset-owned tool-skill',
+  )
+
+  // Remove the artificial root-level `skill` fixture so the host matches real DSH
+  // deployments where `tool-skill` is preset-owned, and register every overlapping
+  // native built-in tool on root so PTC denial is proven end-to-end.
+  removeSkill()
+  const ptcSurfaceRow = ptcRow.config.plugins.find((plugin: HostValue) => plugin.id === 'surface')
+  const deniedPtcTools: string[] = ptcSurfaceRow.config.deny
+  assert.deepEqual([...deniedPtcTools].sort(), ['bash', 'edit', 'glob', 'grep', 'pwsh', 'read', 'read_image', 'todo_write', 'write'])
+  for (const name of deniedPtcTools) {
+    if (!host.tools.get(name)) {
+      const disposeDenied = host.tools.register(hostTool(name))
+      t.after(() => disposeDenied())
+    }
+  }
+  const excludedPtcTools = [...deniedPtcTools, 'skill']
+
+  const removeHarnessCtx = host.systemPrompt.context({ name: 'harness:source', order: 200, text: 'DSH checkout', interpolate: false })
+  const removeWebCtx = host.systemPrompt.context({ name: 'app:web-surface', order: 210, text: 'DSH web', interpolate: false })
+  t.after(() => { removeHarnessCtx(); removeWebCtx() })
+
+  const ptcAgent = await createAgent('preset-test-ptc')
+  await presets.mount(ptcAgent.ctx, 'codex-ptc')
+  const ptcScope = scopeOf(ptcAgent.ctx)
+  const ptcStep = ToolStep.capture(host.tools, ptcAgent)
+  const ptcAssembly = await host.systemPrompt.assemble({ scope: ptcScope, agent: ptcAgent, toolStep: ptcStep })
+  const ptcContextNames = ptcAssembly.contexts.map((entry: HostValue) => entry.name)
+  assert.ok(!ptcContextNames.includes('harness:source'), 'codex-ptc suppresses harness:source')
+  assert.ok(!ptcContextNames.includes('app:web-surface'), 'codex-ptc suppresses app:web-surface')
+  const ptcPromptText = renderPrompt(ptcAssembly)
+  const toolArgsMapMatch = /interface ToolArgsMap \{([\s\S]*?)\n\}/u.exec(ptcPromptText)
+  assert.ok(toolArgsMapMatch, 'PTC prompt must declare interface ToolArgsMap SDK bindings')
+  const toolArgsMapBody = toolArgsMapMatch[1]!
+  const declaredSdkTools = [...toolArgsMapBody.matchAll(/^ {2}([A-Za-z0-9_]+):/gmu)].map(m => m[1]!).sort()
+  assert.deepEqual(
+    declaredSdkTools,
+    [...CODEX_TOOLS, ...DELEGATION_TOOLS, 'mcp__demo__search', 'web_search', 'working_directory'].sort(),
+    'PTC ToolArgsMap must match the exact approved transport capability matrix (omitting all 9 denied tools and skill)',
+  )
+  for (const excludedTool of excludedPtcTools) {
+    assert.doesNotMatch(toolArgsMapBody, new RegExp(`^\\s+${excludedTool}:`, 'mu'), `PTC ToolArgsMap omits excluded tool ${excludedTool}`)
+  }
+  assert.deepEqual(ptcAssembly.tools.map((tool: HostValue) => tool.name), ['run_code'])
+
+  const runBatch = await host.tools.execute({
+    calls: [{
+      id: 'ptc-proof',
+      name: 'run_code',
+      arguments: {
+        description: 'Verify all permitted Codex tools and full excluded tool absence (including skill) in run_code',
+        code: `
+          const allowed = ${JSON.stringify(CODEX_TOOLS)};
+          const excluded = ${JSON.stringify(excludedPtcTools)};
+          const missingAllowed = allowed.filter(name => typeof tools[name] !== 'function');
+          const presentExcluded = excluded.filter(name => typeof tools[name] !== 'undefined');
+          const plan = await tools.update_plan({ plan: [{ step: 'verify ptc', status: 'in_progress' }] });
+          console.log(JSON.stringify({ missingAllowed, presentExcluded, plan }));
+        `,
+      },
+    }],
+    agent: ptcAgent,
+    signal: new AbortController().signal,
+    toolStep: ptcStep,
+  })
+  const runOutcome = runBatch.results[0]
+  const runText = runOutcome.result.content
+    .filter((block: HostValue) => block.type === 'text')
+    .map((block: HostValue) => block.text)
+    .join('')
+  assert.equal(runOutcome.result.isError, false, `run_code should succeed, got: ${runText}`)
+  const runPayload = JSON.parse(runText)
+  assert.deepEqual(runPayload.missingAllowed, [], 'all permitted Codex tools must be callable in run_code')
+  assert.deepEqual(runPayload.presentExcluded, [], 'all 9 denied tools and skill must be absent in run_code')
+  assert.ok(String(runPayload.plan).includes('Plan updated'), `permitted tool update_plan must execute in run_code: ${runText}`)
+
+  // Existing-profile overlay & minimal patch override behavior:
+  // 1) Loading codex's cordis.patch.yml onto an existing profile preserves existing entries.
+  const existingProfile = [{ id: 'user-existing-tool', name: 'example:user-tool', config: { keep: true } }]
+  const merged = applyEntryPatches(existingProfile, loadOverlayPatches('preset-override-test', patchPath))
+  const mergedRows = Array.isArray(merged) ? merged : merged.data
+  assert.deepEqual(mergedRows[0], existingProfile[0], 'overlay preserves pre-existing profile rows')
+
+  // 2) A minimal user patch targeting one row preserves untouched config fields on other rows and itself.
+  const patchedMinimal = applyEntryPatches(mergedRows, [
+    { id: 'preset-codex-extended', disabled: true },
+    { id: '@spectershell/dsh-harness-codex', config: { surfaceAllow: 'web_search' } },
+  ])
+  const overriddenRows = Array.isArray(patchedMinimal) ? patchedMinimal : patchedMinimal.data
+  const extendedMatches = overriddenRows.filter((row: HostValue) => row.id === 'preset-codex-extended')
+  assert.equal(extendedMatches.length, 1, 'profile patch updates preset in place without duplicating ids')
+  assert.equal(extendedMatches[0].disabled, true, 'minimal override sets disabled on target preset')
+  assert.equal(extendedMatches[0].config.id, 'codex', 'minimal override preserves preset id and plugins')
+  assert.ok(Array.isArray(extendedMatches[0].config.plugins) && extendedMatches[0].config.plugins.length > 0)
+  const hostOverride = overriddenRows.find((row: HostValue) => row.id === '@spectershell/dsh-harness-codex')
+  assert.deepEqual(hostOverride?.config, { surfaceAllow: 'web_search' }, 'minimal override configures host settings row')
 })
 
 await test('surface preserves existing restriction if restrict() throws and warns when deny names run_code', async () => {

@@ -228,8 +228,9 @@
             config:
               # Keep every inherited prompt section instead of replacing them;
               # the PTC transport instructions and tool SDK render after the
-              # persona.
+              # persona. Still strip DSH self-development contexts.
               complete: false
+              suppressHarnessContext: true
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: agent-instructions

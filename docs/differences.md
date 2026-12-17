@@ -1,10 +1,10 @@
 # Differences from Codex
 
-This preset follows [OpenAI Codex](https://github.com/openai/codex) at commit [ca21fe65](https://github.com/openai/codex/tree/ca21fe65d18a9b6326759fb4263c65dfbb645aa5). It runs inside DeepSeek Harness with DSH's agent loop, sandbox and approvals, so some behaviors differ. Each item below states the reason.
+This preset follows [OpenAI Codex](https://github.com/openai/codex) at commit [fc20a543](https://github.com/openai/codex/tree/fc20a54317edd6c76c6c40687d05274c69691051). It runs inside DeepSeek Harness with DSH's agent loop, sandbox and approvals, so some behaviors differ. Each item below states the reason.
 
 ## exec_command and write_stdin
 
-- The `shell` and `login` options are absent, because the DSH shell service always runs bash and has no login mode.
+- The `shell` and `login` options are absent, because DSH's `ctx.shell` service owns shell selection (PowerShell on Windows, bash on POSIX) and startup flags without exposing per-call shell/login overrides on the pipe path.
 - The `prefix_rule` and `with_additional_permissions` options are absent, because DSH approvals have no equivalent.
 - `require_escalated` runs that one command in DSH's `danger-full-access` mode after approval. This is the closest DSH mode to Codex's unsandboxed execution.
 - Without a TTY, stderr follows stdout rather than interleaving with it, because DSH returns the two streams separately.
