@@ -14,7 +14,7 @@ import { native, nativeDependency, hostVersion, mount, mountSessions, createSess
 import type { HostValue } from '../fixtures/native-host.ts'
 import * as codexImage from '../../src/image.ts'
 
-// Module-scope exact pinned host precondition (Round 5 P3-02): even filtered test runs
+// Module-scope exact pinned host precondition: even filtered test runs
 // cannot execute these semantic proofs against a non-rc.2 0.3.x host.
 function assertPinnedRc2Host(version: string): void {
   assert.equal(version, '0.3.0-rc.2', `Semantic compatibility proofs require the pinned DSH 0.3.0-rc.2 host, found ${version}`)
@@ -553,17 +553,17 @@ await test('real AgentLoop emits agent/request with same signal as primary llm/s
       { attempt: 2, outcome: 'tool-call' },
       { attempt: 3, outcome: 'stop' },
     ],
-    'Round 5 P2-01: independent adapter attempt log must record exact ordered rate-limit -> tool-call -> stop progression',
+    'independent adapter attempt log must record exact ordered rate-limit -> tool-call -> stop progression',
   )
   assert.deepEqual(
     requestErrorEvents,
     [{ code: 'RATE_LIMIT', message: 'transient 429', decision: 'retry' }],
-    'Round 5 P2-01: agent/request-error must receive exact RATE_LIMIT classification and issue exactly one retry decision',
+    'agent/request-error must receive exact RATE_LIMIT classification and issue exactly one retry decision',
   )
   const turnIds = new Set(requests.map((r) => r.turn))
   assert.equal(turnIds.size, 1, 'all requests in initial follow-up share one defined turn')
   assert.equal(typeof [...turnIds][0], 'number', 'request turn identifier must be a defined number')
-  // Strict per-request & per-step correlation (P2-02):
+  // Strict per-request & per-step correlation:
   // - Every agent/request carries a defined AbortSignal and closes the previous request cleanly.
   // - Every primary stream belongs to an active request interval with exact matching AbortSignal.
   // - Multiple primary streams in one request interval are ONLY allowed immediately after a verified
@@ -627,7 +627,7 @@ await test('real AgentLoop emits agent/request with same signal as primary llm/s
     typeof preToolReq.step === 'number' && typeof postToolReq.step === 'number' && postToolReq.step > preToolReq.step,
     `step must progress across tool call (${preToolReq.step} -> ${postToolReq.step})`,
   )
-  // Negative regression for P2-02: a malformed trace where post-tool final answer omits its agent/request MUST fail.
+  // Negative regression: a malformed trace where post-tool final answer omits its agent/request MUST fail.
   const sigA = new AbortController().signal
   assert.throws(() => assertStrictTraceCorrelation([
     { kind: 'request', turn: 1, step: 1, signal: sigA },
@@ -655,7 +655,7 @@ await test('real AgentLoop emits agent/request with same signal as primary llm/s
   assertStrictTraceCorrelation(cancelTrace)
   const cancelRequestEntry = cancelTrace.find(e => e.kind === 'request')
   assert.ok(cancelRequestEntry?.signal instanceof AbortSignal)
-  assert.equal(activeCancelAdapterSignal, cancelRequestEntry.signal, 'P2-02: cancelled adapter receives the exact agent/request AbortSignal')
+  assert.equal(activeCancelAdapterSignal, cancelRequestEntry.signal, 'cancelled adapter receives the exact agent/request AbortSignal')
 
   // Also verify direct aborted llm.stream yields exact finish.reason.kind === 'aborted'.
   const abortController = new AbortController()
@@ -672,7 +672,7 @@ await test('real AgentLoop emits agent/request with same signal as primary llm/s
   const finishChunk = chunks.find(c => c.type === 'finish')
   assert.equal(finishChunk?.reason?.kind, 'aborted', 'aborted stream must report exact finish kind "aborted"')
 
-  // Negative behavioral control (Round 6 P2-01): mount an isolated real AgentLoop with the
+  // Negative behavioral control: mount an isolated real AgentLoop with the
   // EXACT same LoopAdapter (`providerRetryPolicy()` unchanged, injecting the same `RATE_LIMIT`
   // on attempt 1), but let `agent/request-error` pass through without returning `{ kind: 'retry' }`.
   // Proves recovery in the positive case is genuinely controlled by the waterfall decision rather
@@ -763,15 +763,15 @@ await test('real AgentLoop emits agent/request with same signal as primary llm/s
     assert.deepEqual(
       ctrlAttempts,
       [{ attempt: 1, outcome: 'rate-limit' }],
-      'Round 6 P2-01 negative control: passthrough waterfall decision must produce exactly 1 primary attempt and no implicit retry',
+      'negative control: passthrough waterfall decision must produce exactly 1 primary attempt and no implicit retry',
     )
     assert.deepEqual(
       ctrlRequestErrors,
       [{ code: 'RATE_LIMIT', message: 'transient 429', decision: 'passthrough' }],
-      'Round 6 P2-01 negative control: exact RATE_LIMIT failure reaches agent/request-error waterfall',
+      'negative control: exact RATE_LIMIT failure reaches agent/request-error waterfall',
     )
-    assert.equal(ctrlPingCalls, 0, 'Round 6 P2-01 negative control: no ping tool execution occurs without retry')
-    assert.equal(ctrlAgentErrors.length, 1, 'Round 6 P2-01 negative control: unretried rate-limit surfaces as terminal agent/error')
+    assert.equal(ctrlPingCalls, 0, 'negative control: no ping tool execution occurs without retry')
+    assert.equal(ctrlAgentErrors.length, 1, 'negative control: unretried rate-limit surfaces as terminal agent/error')
   }
 })
 
@@ -806,7 +806,7 @@ await test('disk-backed JsonlSessionPersistence restores exact event sequence wi
     session.append('step/end', { turn: 1, step: 1 })
     session.append('turn/end', { turn: 1 })
 
-    // Capture exact pre-compaction sequence upper bound and immutable event payloads (P2-07).
+    // Capture exact pre-compaction sequence upper bound and immutable event payloads.
     const beforeCompactionSeq = session.seq
     const beforeCompactionEvents: Array<{ seq: number; type: string; data: unknown }> = []
     for (let seq = 0; seq < beforeCompactionSeq; seq += 1) {

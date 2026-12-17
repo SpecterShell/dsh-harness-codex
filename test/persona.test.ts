@@ -118,7 +118,7 @@ test('extraction script reproduces the shipped Codex prompts', {
 
   const committed = fileURLToPath(new URL('../prompts/codex/', import.meta.url))
   const generated = (await readdir(out)).sort()
-  // Also verify WINDOWS_SHELL_GUIDANCE matches upstream shell_spec.rs verbatim (P3-01).
+  // Also verify WINDOWS_SHELL_GUIDANCE matches upstream shell_spec.rs verbatim.
   const { WINDOWS_SHELL_GUIDANCE } = await import('../src/exec/index.ts')
   const shellSpecRs = (await readFile(join(codexCheckout, 'codex-rs/core/src/tools/handlers/shell_spec.rs'), 'utf8')).replaceAll('\r\n', '\n')
   const guidanceMatch = /fn windows_shell_guidance\(\)\s*->\s*&'static str\s*\{\s*r#"([\s\S]*?)"#\s*\}/u.exec(shellSpecRs)

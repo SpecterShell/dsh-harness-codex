@@ -347,7 +347,7 @@ await test('declined compaction state is isolated per session, honors overflow/w
   await preStep(host, sessionA)
   assert.equal(adapter.requests.length, 2, 'sessionB success must not clear sessionA decline state')
 
-  // Independent route-only invalidation (P2-05): same token count and SAME window (100),
+  // Independent route-only invalidation: same token count and SAME window (100),
   // model changes from fake -> fake-b -> retry succeeds!
   sessionA.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake-b' } },
@@ -361,7 +361,7 @@ await test('declined compaction state is isolated per session, honors overflow/w
   await preStep(host, sessionA)
   assert.equal(adapter.requests.length, 3, 'unchanged model fake-b at window 100 suppresses retry')
 
-  // Independent provider-only invalidation (P2-05): same model name and SAME window (100), provider changes.
+  // Independent provider-only invalidation: same model name and SAME window (100), provider changes.
   host.llm.registerAdapter(['fake-p2'], adapter)
   sessionA.append('request/header', {
     header: { config: { provider: 'fake-p2', model: 'fake-b' } },
@@ -370,14 +370,14 @@ await test('declined compaction state is isolated per session, honors overflow/w
   await preStep(host, sessionA)
   assert.equal(adapter.requests.length, 4, 'provider-only change with identical window invalidates refusal')
 
-  // Independent window-only invalidation (P2-05): same route (fake-p2/fake-b), window changes 100 -> 120.
+  // Independent window-only invalidation: same route (fake-p2/fake-b), window changes 100 -> 120.
   adapter.contextWindow = 120
   await preStep(host, sessionA)
   assert.equal(adapter.requests.length, 5, 'window-only change on identical route invalidates refusal')
   await preStep(host, sessionA)
   assert.equal(adapter.requests.length, 5, 'unchanged route and new window 120 suppresses retry')
 
-  // P1-02: Route A (declined) -> Route B whose metadata lookup FAILS -> back to Route A at same tokens & window!
+  // Route A (declined) -> Route B whose metadata lookup FAILS -> back to Route A at same tokens & window!
   const origResolveModel = adapter.resolveModel.bind(adapter)
   adapter.resolveModel = async (provider: string, model: string) => {
     if (model === 'failing-meta') throw new Error('transient metadata error')
@@ -400,10 +400,10 @@ await test('declined compaction state is isolated per session, honors overflow/w
     reason: 'return-after-failing-meta',
   })
   await preStep(host, sessionA)
-  assert.equal(adapter.requests.length, 6, 'P1-02: returning to Route A after failing metadata on Route B must retry compaction')
+  assert.equal(adapter.requests.length, 6, 'returning to Route A after failing metadata on Route B must retry compaction')
   adapter.resolveModel = origResolveModel
 
-  // Route hop A (fake-p2/fake-b @ 120) -> B (fake/fake-large @ 100k, below threshold) -> exact A (fake-p2/fake-b @ 120, same tokens) (P3-01).
+  // Route hop A (fake-p2/fake-b @ 120) -> B (fake/fake-large @ 100k, below threshold) -> exact A (fake-p2/fake-b @ 120, same tokens).
   const tokensBeforeHop = host.tokenMeter.measure(sessionA, sessionA.requestHeader()).totalTokens
   sessionA.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake-large' } },
@@ -432,7 +432,7 @@ await test('declined compaction state is isolated per session, honors overflow/w
   await host.compaction.compactIfNeeded(overflowAgent, 'context-overflow', new AbortController().signal)
   assert.equal(adapter.requests.length, 8, 'context-overflow with changed window is not suppressed by stale refusal')
 
-  // P2-06: Unknown-window overflow refusals (adapter returns valid metadata without `context`)
+  // Unknown-window overflow refusals (adapter returns valid metadata without `context`)
   // are stored and suppress identical repeated overflow attempts until metadata becomes numeric!
   const origResolveForUnknown = adapter.resolveModel.bind(adapter)
   let returnUnknownWindow = true
@@ -444,17 +444,17 @@ await test('declined compaction state is isolated per session, honors overflow/w
   }) as typeof adapter.resolveModel
   const reqsBeforeUnknown = adapter.requests.length
   assert.equal(await host.compaction.compactIfNeeded(overflowAgent, 'context-overflow', new AbortController().signal), null)
-  assert.equal(adapter.requests.length, reqsBeforeUnknown + 1, 'P2-06: first unknown-window overflow attempts compaction and records refusal')
+  assert.equal(adapter.requests.length, reqsBeforeUnknown + 1, 'first unknown-window overflow attempts compaction and records refusal')
   assert.equal(await host.compaction.compactIfNeeded(overflowAgent, 'context-overflow', new AbortController().signal), null)
-  assert.equal(adapter.requests.length, reqsBeforeUnknown + 1, 'P2-06: identical repeated unknown-window overflow is suppressed')
+  assert.equal(adapter.requests.length, reqsBeforeUnknown + 1, 'identical repeated unknown-window overflow is suppressed')
 
   // Once numeric window metadata becomes available, overflow retries and records numeric refusal.
   returnUnknownWindow = false
   adapter.contextWindow = 100
   assert.equal(await host.compaction.compactIfNeeded(overflowAgent, 'context-overflow', new AbortController().signal), null)
-  assert.equal(adapter.requests.length, reqsBeforeUnknown + 2, 'P2-06: overflow retries when window transitions unknown -> numeric')
+  assert.equal(adapter.requests.length, reqsBeforeUnknown + 2, 'overflow retries when window transitions unknown -> numeric')
   assert.equal(await host.compaction.compactIfNeeded(overflowAgent, 'context-overflow', new AbortController().signal), null)
-  assert.equal(adapter.requests.length, reqsBeforeUnknown + 2, 'P2-06: identical numeric-window overflow is suppressed')
+  assert.equal(adapter.requests.length, reqsBeforeUnknown + 2, 'identical numeric-window overflow is suppressed')
   adapter.resolveModel = origResolveForUnknown
 
   // Failed manual compactNow clears automatic refusal state immediately.
