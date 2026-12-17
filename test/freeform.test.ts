@@ -494,7 +494,7 @@ test('codexCatalog enables namespaced catalog slugs without a rule', async t => 
         api: 'openai-responses',
         baseURL: server.baseURL,
         apiKeyEnv: API_KEY_ENV,
-        models: [{ id: 'openai/gpt-6.1-sol' }]
+        models: [{ id: 'openai/gpt-6.1-sol' }, { id: 'openai/gpt-6.3-astra' }]
       }
     }
   })
@@ -505,7 +505,10 @@ test('codexCatalog enables namespaced catalog slugs without a rule', async t => 
   await mount(preset.ctx, freeform, { enabled: true, rules: [], codexCatalog: true })
   const signal = new AbortController().signal
   await markRequest(ctx, presetKey, signal)
-  const options = { ...request(signal), model: 'openai/gpt-6.1-sol' }
-  await call(ctx, options)
+  await call(ctx, { ...request(signal), model: 'openai/gpt-6.1-sol' })
   assert.equal(server.requests[0].body.tools[0].type, 'custom')
+  const astraSignal = new AbortController().signal
+  await markRequest(ctx, presetKey, astraSignal)
+  await call(ctx, { ...request(astraSignal), model: 'openai/gpt-6.3-astra' })
+  assert.equal(server.requests[1].body.tools[0].type, 'custom')
 })

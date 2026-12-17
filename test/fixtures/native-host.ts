@@ -111,11 +111,17 @@ assert.ok(anchor !== undefined, english.errors.anchor)
 assert.ok(isAbsolute(anchor), english.errors.anchor)
 const hostManifest = JSON.parse(await readFile(anchor, 'utf8')) as { version?: unknown }
 assert.match(String(hostManifest.version), /^0\.3\./, `${english.errors.version} (found ${String(hostManifest.version)})`)
+export const hostVersion = String(hostManifest.version)
 const require = createRequire(anchor)
 
 /** Import a public native entry without private subpath access or live mounting. */
 export async function native(name: string): Promise<NativeModule> {
   return import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)).href)
+}
+
+/** Resolve a non-scoped dependency installed inside the DSH host package. */
+export async function nativeDependency(name: string): Promise<NativeModule> {
+  return import(pathToFileURL(require.resolve(name)).href)
 }
 
 /** Mount DSH 0.3.x SessionStore and in-memory PersistedSessionDataService. */

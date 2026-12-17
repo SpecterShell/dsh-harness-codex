@@ -132,15 +132,15 @@ await test('cd and exports do not leak into the next call', async t => {
   assert.equal(result.output, `${cwd}|unset`)
 })
 
-await test('yields a session for a slow command and polls without losing output', async t => {
+await test('yields a session for a slow command and polls without losing output', { timeout: 35_000 }, async t => {
   const { host, cwd } = await runtime(t)
   const cmd = isWin
-    ? "[Console]::Out.Write('one'); [Console]::Out.Flush(); Start-Sleep -Milliseconds 600; [Console]::Out.Write('two'); [Console]::Out.Flush(); Start-Sleep -Milliseconds 600; [Console]::Out.Write('three')"
+    ? "[Console]::Out.Write('one'); [Console]::Out.Flush(); Start-Sleep -Seconds 6; [Console]::Out.Write('two'); [Console]::Out.Flush(); Start-Sleep -Seconds 6; [Console]::Out.Write('three')"
     : 'printf one; sleep 0.35; printf two; sleep 0.35; printf three'
   const start = parse(await call(host, 'exec_command', {
     cmd,
     workdir: cwd,
-    yield_time_ms: isWin ? 500 : 250,
+    yield_time_ms: isWin ? 10_000 : 250,
   }))
   assert.equal(start.exitCode, undefined)
   assert.ok(start.sessionId !== undefined)
@@ -160,9 +160,9 @@ await test('yields a session for a slow command and polls without losing output'
   assert.equal(output, 'onetwothree')
 })
 
-await test('rejects nonempty input for a non-TTY session', async t => {
+await test('rejects nonempty input for a non-TTY session', { timeout: 25_000 }, async t => {
   const { host, cwd } = await runtime(t)
-  const cmd = isWin ? 'Start-Sleep -Seconds 5' : 'sleep 5'
+  const cmd = isWin ? 'Start-Sleep -Seconds 20' : 'sleep 5'
   const start = parse(await call(host, 'exec_command', { cmd, workdir: cwd, yield_time_ms: 250 }))
   assert.ok(start.sessionId !== undefined)
   await assert.rejects(
@@ -222,11 +222,19 @@ await test('truncates output in Codex format', async t => {
   )
 })
 
-await test('rejects another owner and an unknown session id', async t => {
+await test('rejects another owner and an unknown session id', { timeout: 25_000 }, async t => {
   const { host, cwd } = await runtime(t)
-  const cmd = isWin ? 'Start-Sleep -Seconds 5' : 'sleep 5'
+  const cmd = isWin ? 'Start-Sleep -Seconds 20' : 'sleep 5'
+  const startedAt = performance.now()
   const start = parse(await call(host, 'exec_command', { cmd, workdir: cwd, yield_time_ms: 250 }, { id: 'owner-a' }))
+  const elapsedMs = performance.now() - startedAt
   assert.ok(start.sessionId !== undefined)
+  if (isWin) {
+    assert.ok(
+      elapsedMs >= 9_000,
+      `Windows exec_command must enforce the 10000 ms floor even when yield_time_ms=250 (elapsed ${Math.round(elapsedMs)} ms)`,
+    )
+  }
   await assert.rejects(
     call(host, 'write_stdin', { session_id: start.sessionId }, { id: 'owner-b' }),
     /session \d+ belongs to a different agent/,
@@ -304,7 +312,7 @@ await test('TTY sessions exit a child Node process cleanly without manual ConPTY
   assert.equal(stderr.trim(), '')
 })
 
-await test('background TTY session that yields and exits naturally cleans up without later polling', { timeout: 20_000 }, async t => {
+await test('background TTY session that yields and exits naturally cleans up without later polling', { timeout: 35_000 }, async t => {
   const cwd = await temporary(t)
   const execUrl = new URL('../src/exec/index.ts', import.meta.url).href
   const fixtureUrl = new URL('./fixtures/native-host.ts', import.meta.url).href
@@ -328,7 +336,7 @@ await test('background TTY session that yields and exits naturally cleans up wit
     await mountNativeTools(host);
     await mount(host, plugin);
     const execTool = host.tools.get('exec_command');
-    const cmd = isWin ? "Start-Sleep -Milliseconds 600; Write-Output 'BG_DONE'; exit 0" : "sleep 0.6; printf 'BG_DONE\\n'";
+    const cmd = isWin ? "Start-Sleep -Seconds 12; Write-Output 'BG_DONE'; exit 0" : "sleep 0.6; printf 'BG_DONE\\n'";
     const out = await execTool.execute({ cmd, workdir: ${JSON.stringify(cwd)}, tty: true, yield_time_ms: 250 }, {
       callId: 'bg-tty',
       name: 'exec_command',
@@ -337,11 +345,11 @@ await test('background TTY session that yields and exits naturally cleans up wit
     });
     if (!out.includes('Process running with session ID')) throw new Error('expected yielded session: ' + out);
     // Wait for natural exit + drain without polling write_stdin or disposing early.
-    await new Promise(resolve => setTimeout(resolve, 1800));
+    await new Promise(resolve => setTimeout(resolve, isWin ? 3500 : 1800));
     await host.fiber.dispose();
   `
   const { stderr } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
-    timeout: 15_000,
+    timeout: 30_000,
     env: process.env,
   })
   assert.equal(stderr.trim(), '')
@@ -420,4 +428,54 @@ await test('read-only sandbox confines exec_command without FullLanguage .NET ca
     (writeOut.exitCode !== undefined && writeOut.exitCode !== 0)
     || /denied|read-only|permission|not permitted/i.test(writeOut.output),
   )
+})
+
+await test('clampYield enforces 10s floor on win32 and 250ms floor on POSIX', () => {
+  assert.equal(plugin.clampYield(0, 'win32'), 10_000)
+  assert.equal(plugin.clampYield(250, 'win32'), 10_000)
+  assert.equal(plugin.clampYield(15_000, 'win32'), 15_000)
+  assert.equal(plugin.clampYield(60_000, 'win32'), 30_000)
+
+  assert.equal(plugin.clampYield(0, 'linux'), 250)
+  assert.equal(plugin.clampYield(250, 'linux'), 250)
+  assert.equal(plugin.clampYield(5_000, 'darwin'), 5_000)
+  assert.equal(plugin.clampYield(60_000, 'linux'), 30_000)
+})
+
+await test('exec_command decouples PowerShell guidance from OS platform yield description', async () => {
+  const registerWithDialect = async (dialect: 'pwsh' | 'bash') => {
+    const registered = new Map<string, HostValue>()
+    const ctx: HostValue = {
+      effect: () => () => {},
+      on: () => () => {},
+      get: () => undefined,
+      shell: { program: { dialect, executable: dialect } },
+      subprocess: {},
+      tools: { register: (def: HostValue) => { registered.set(def.name, def); return () => {} } },
+    }
+    plugin.apply(ctx)
+    return registered.get('exec_command')
+  }
+  const pwshTool = await registerWithDialect('pwsh')
+  const bashTool = await registerWithDialect('bash')
+  assert.ok(pwshTool.description.includes(plugin.WINDOWS_SHELL_GUIDANCE), 'pwsh dialect appends PowerShell guidance')
+  assert.ok(!bashTool.description.includes(plugin.WINDOWS_SHELL_GUIDANCE), 'bash dialect omits PowerShell guidance')
+  const expectedYieldRange = isWin ? '10000-30000 ms' : '250-30000 ms'
+  assert.ok(pwshTool.parameters.properties.yield_time_ms.description.includes(expectedYieldRange))
+  assert.ok(bashTool.parameters.properties.yield_time_ms.description.includes(expectedYieldRange))
+})
+
+await test('Windows exec_command enforces the 10000 ms initial yield floor in real execution', {
+  skip: !isWin,
+  timeout: 20_000,
+}, async t => {
+  const { host, cwd } = await runtime(t)
+  const result = parse(await call(host, 'exec_command', {
+    cmd: "Start-Sleep -Milliseconds 1200; [Console]::Out.Write('FLOOR_OK')",
+    workdir: cwd,
+    yield_time_ms: 250,
+  }))
+  assert.equal(result.sessionId, undefined, '1.2s command completes within the 10s Windows floor without yielding')
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.output, 'FLOOR_OK')
 })

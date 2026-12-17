@@ -25,10 +25,17 @@ import type {
   WriteStdinArgs,
 } from '../types.js'
 
-/** Codex's initial `exec_command` wait defaults to 10 s and clamps to 250 ms–30 s. */
+/** Codex's initial `exec_command` wait defaults to 10 s and clamps to 250 ms–30 s (10 s–30 s on Windows). */
 const DEFAULT_EXEC_YIELD_MS = 10_000
 const MIN_YIELD_MS = 250
+const WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS = 10_000
 const MAX_YIELD_MS = 30_000
+
+/** Upstream Codex Windows PowerShell safety rules (`shell_spec.rs`, `windows_shell_guidance`). */
+export const WINDOWS_SHELL_GUIDANCE = `Windows safety rules:
+- Do not compose destructive filesystem commands across shells. Do not enumerate paths in PowerShell and then pass them to \`cmd /c\`, batch builtins, or another shell for deletion or moving. Use one shell end-to-end, prefer native PowerShell cmdlets such as \`Remove-Item\` / \`Move-Item\` with \`-LiteralPath\`, and avoid string-built shell commands for file operations.
+- Before any recursive delete or move on Windows, verify the resolved absolute target paths stay within the intended workspace or explicitly named target directory. Never issue a recursive delete or move against a computed path if the final target has not been checked.
+- When using \`Start-Process\` to launch a background helper or service, pass \`-WindowStyle Hidden\` unless the user explicitly asked for a visible interactive window. Use visible windows only for interactive tools the user needs to see or control.`
 
 /** Codex's `write_stdin` defaults: 250 ms for writes, at least 5 s for empty polls. */
 const DEFAULT_WRITE_YIELD_MS = 250
@@ -253,18 +260,26 @@ function execCommandTool(
   sessions: ExecSessions,
   sandbox: SandboxController | undefined,
 ): ToolDefinition<ExecCommandArgs, string> {
+  const yieldDescription = process.platform === 'win32'
+    ? 'Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms.'
+    : 'Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.'
   const properties: Record<string, JsonSchema> = {
     cmd: { type: 'string', description: 'Shell command to execute.' },
     workdir: { type: 'string', description: 'Working directory for the command. Defaults to the turn cwd.' },
     tty: { type: 'boolean', description: 'True allocates a PTY for the command; false or omitted uses plain pipes.' },
-    yield_time_ms: { type: 'number', description: 'Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.' },
+    yield_time_ms: { type: 'number', description: yieldDescription },
     max_output_tokens: { type: 'number', description: 'Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.' },
   }
   if (sandbox !== undefined) Object.assign(properties, sandbox.schemaFields())
 
+  const baseDescription = 'Runs a command in a PTY, returning output or a session ID for ongoing interaction.'
+  const description = isPwshShell(ctx)
+    ? `${baseDescription}\n\n${WINDOWS_SHELL_GUIDANCE}`
+    : baseDescription
+
   return {
     name: 'exec_command',
-    description: 'Runs a command in a PTY, returning output or a session ID for ongoing interaction.',
+    description,
     parameters: { type: 'object', properties, required: ['cmd'], additionalProperties: false },
     output: {
       schema: { type: 'string' },
@@ -601,9 +616,13 @@ async function waitUntil(process: ExecProcess, deadline: number, signal: AbortSi
   if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
 }
 
-/** Codex's `clamp_yield_time`: 250 ms–30 s, with the default applied by the caller. */
-function clampYield(yieldTimeMs: number): number {
-  return Math.min(Math.max(yieldTimeMs, MIN_YIELD_MS), MAX_YIELD_MS)
+/**
+ * Codex's `clamp_yield_time`: 250 ms–30 s on POSIX and 10 s–30 s on Windows
+ * (`WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS`), with the default applied by the caller.
+ */
+export function clampYield(yieldTimeMs: number, platform: NodeJS.Platform = process.platform): number {
+  const floor = platform === 'win32' ? WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS : MIN_YIELD_MS
+  return Math.min(Math.max(yieldTimeMs, floor), MAX_YIELD_MS)
 }
 
 /** Codex clamps empty polls to 5 s–300 s and non-empty writes to at most 30 s. */

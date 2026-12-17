@@ -171,8 +171,9 @@ export function apply(ctx: InstructionsContext, config: InstructionsConfig = {})
 
 /** Digest of the project docs the newest committed project message made visible. */
 function visibleProjectDigest(agent: Agent): string | undefined {
-  for (const seq of agent.session.surface.nodes.toReversed()) {
-    const event = agent.session.eventAt(seq)
+  const nodes = agent.session.surface.nodes
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    const event = agent.session.eventAt(nodes[index]!)
     if (event?.type !== 'user/message' || event.data.source?.kind !== 'project-instructions') continue
     const digest = event.data.source.digest
     if (typeof digest === 'string') return digest
