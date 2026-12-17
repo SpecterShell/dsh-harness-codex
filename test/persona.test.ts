@@ -131,9 +131,9 @@ test('extraction script reproduces the shipped Codex prompts', {
 
   for (const name of generated) {
     const [actual, expected] = await Promise.all([
-      readFile(join(out, name)),
-      readFile(join(committed, name))
+      readFile(join(out, name), 'utf8'),
+      readFile(join(committed, name), 'utf8')
     ])
-    assert.ok(actual.equals(expected), name)
+    assert.equal(actual.replaceAll('\r\n', '\n'), expected.replaceAll('\r\n', '\n'), name)
   }
 })

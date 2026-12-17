@@ -35,9 +35,9 @@ const out = outArg ? resolve(outArg) : fileURLToPath(new URL('../prompts/codex/'
 const { models } = JSON.parse(
   await readFile(join(checkout, 'codex-rs/models-manager/models.json'), 'utf8')
 ) as { models: CodexModel[] }
-const fallback = await readFile(join(checkout, 'codex-rs/models-manager/prompt.md'))
-const compactPrompt = await readFile(join(checkout, 'codex-rs/prompts/templates/compact/prompt.md'))
-const compactSummaryPrefix = await readFile(join(checkout, 'codex-rs/prompts/templates/compact/summary_prefix.md'))
+const fallback = (await readFile(join(checkout, 'codex-rs/models-manager/prompt.md'), 'utf8')).replaceAll('\r\n', '\n')
+const compactPrompt = (await readFile(join(checkout, 'codex-rs/prompts/templates/compact/prompt.md'), 'utf8')).replaceAll('\r\n', '\n')
+const compactSummaryPrefix = (await readFile(join(checkout, 'codex-rs/prompts/templates/compact/summary_prefix.md'), 'utf8')).replaceAll('\r\n', '\n')
 
 await mkdir(out, { recursive: true })
 await writeFile(join(out, 'prompt.md'), fallback)
