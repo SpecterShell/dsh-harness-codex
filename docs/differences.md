@@ -19,7 +19,7 @@ By default `apply_patch` is a JSON function with an `input` field. Codex present
 The tool itself is this package's port of Codex's parser and text updater, so it produces the same file results: BOMs and per-line endings survive, fuzzy matches keep the source spelling of context lines, an empty patch is rejected, and `*** End of File` inserts after the last line. Three differences remain, all in how a call is reported:
 
 - The tool returns DSH's structured commit value and renders the text from it. A successful patch prints Codex's `Success. Updated the following files:` block with `A`, `M` and `D` lines, though the paths are resolved paths rather than the spelling used in the patch. A stopped patch prints the operation report (completed, failed, not executed), where Codex stops at the failure and returns its error text.
-- The DSH Web UI presents the call in its tool card and shows the rendered result text. The diff card the native DSH patch tool registered is not part of this row; Codex renders the patch diff in its own terminal interface.
+- The DSH Web UI renders applied edits in its file-mutation diff card (with a free-form tag when bridged), falling back to the rendered reply text when diff metadata is absent; Codex renders the patch diff in its own terminal interface.
 - A sandbox denial and a refused escalation use DSH's text. A denial arrives as `Patch rejected before any change (N problems): ...` followed by the filesystem's own message, and a refused approval reads `the user rejected writing this patch without the sandbox`.
 
 ## update_plan and view_image

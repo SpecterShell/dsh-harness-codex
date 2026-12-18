@@ -13,7 +13,7 @@
 | `cmd` | string | 必填 | 要执行的 Shell 命令。 |
 | `workdir` | string | 当前工作目录 | 命令的工作目录。 |
 | `tty` | boolean | `false` | 为 `true` 时分配 PTY；省略或为 `false` 时使用普通管道。 |
-| `yield_time_ms` | number | 10000 | 返回输出前的等待时间。有效范围是 250–30000 毫秒。 |
+| `yield_time_ms` | number | 10000 | 返回输出前的等待时间。POSIX 上有效范围是 250–30000 毫秒，Windows 上是 10000–30000 毫秒。 |
 | `max_output_tokens` | number | 10000 | 输出的 token 预算。更大的请求会被截断。 |
 | `sandbox_permissions` | string | `use_default` | 设为 `require_escalated` 时，经用户批准后在沙箱外重试该命令。仅在部署启用了命令沙箱时存在。 |
 | `justification` | string | — | 面向用户的一句话说明，配合 `require_escalated` 必填。 |

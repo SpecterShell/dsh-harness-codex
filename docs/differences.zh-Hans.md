@@ -2,11 +2,11 @@
 
 [English](differences.md)
 
-本预设跟随 [OpenAI Codex](https://github.com/openai/codex) 的 [ca21fe65](https://github.com/openai/codex/tree/ca21fe65d18a9b6326759fb4263c65dfbb645aa5) 提交。它运行在 DeepSeek Harness 之内，使用 DSH 的 Agent 循环、沙箱和审批机制，因此有些行为与 Codex 不同。下面逐项说明原因。
+本预设跟随 [OpenAI Codex](https://github.com/openai/codex) 的 [fc20a543](https://github.com/openai/codex/tree/fc20a54317edd6c76c6c40687d05274c69691051) 提交。它运行在 DeepSeek Harness 之内，使用 DSH 的 Agent 循环、沙箱和审批机制，因此有些行为与 Codex 不同。下面逐项说明原因。
 
 ## exec_command 与 write_stdin
 
-- 没有 `shell` 和 `login` 选项，因为 DSH 的 Shell 服务固定使用 bash，也没有登录模式。
+- 没有 `shell` 和 `login` 选项，因为 DSH 的 `ctx.shell` 服务统一负责选择 Shell（Windows 上为 PowerShell，POSIX 上为 bash）和启动参数，管道路径不暴露单次调用的 shell/login 覆盖。
 - `prefix_rule` 和 `with_additional_permissions` 同样没有，因为 DSH 的审批没有对应的机制。
 - `require_escalated` 在审批通过后以 DSH 的 `danger-full-access` 模式运行这一条命令。这是 DSH 中最接近 Codex 无沙箱执行的一种模式。
 - 没有 TTY 时，stderr 排在 stdout 之后输出，不与它交错，因为 DSH 分别返回这两个流。
@@ -21,7 +21,7 @@
 工具本身是本包对 Codex 解析器和文本更新器的移植，所以改动文件的结果与 Codex 相同：BOM 和每一行的行尾都会保留，模糊匹配命中的上下文行沿用文件里的原写法，空补丁会被拒绝，`*** End of File` 的插入落在最后一行之后。剩下的三处差异都在调用的呈现方式上：
 
 - 工具返回 DSH 的结构化提交结果，模型看到的文本由这个结果渲染而来。成功时输出 Codex 的 `Success. Updated the following files:` 块，按 `A`、`M`、`D` 列出行，但路径是解析后的路径，不是补丁里写的路径。中止时输出操作报告（已完成、失败、未执行），Codex 则在失败处停止并返回错误文本。
-- DSH Web 界面把这次调用显示在工具卡片里，内容是渲染后的结果文本。本行没有注册 DSH 原生补丁工具那样的差异卡片；Codex 在自己的终端界面里绘制补丁 diff。
+- DSH Web 界面会在文件变更差异卡片中展示已应用的改动（通过 free-form 桥接时会附加对应标签），缺少 diff 元数据时回退显示渲染后的结果文本；Codex 则在自己的终端界面里绘制补丁 diff。
 - 沙箱拒绝和审批拒绝使用 DSH 的文本。沙箱拒绝会以 `Patch rejected before any change (N problems): ...` 开头，后面是文件系统自己的消息；审批被拒时显示 `the user rejected writing this patch without the sandbox`。
 
 ## update_plan 与 view_image
