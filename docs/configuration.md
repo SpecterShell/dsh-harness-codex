@@ -1,112 +1,115 @@
 # Configuration
 
-The presets are declared in [cordis.patch.yml](../cordis.patch.yml) as four `@deepseek-ai/dsh-agent-preset` rows with the ids `preset-codex-inspired`, `preset-codex-extended`, `preset-codex-ptc` and `preset-codex-creator`. Each entry in a preset's `plugins` list is a row that can be changed.
+[简体中文](configuration.zh-Hans.md)
+
+The presets are declared in [cordis.patch.yml](../cordis.patch.yml) as four `@deepseek-ai/dsh-agent-preset` rows with IDs `preset-codex-inspired`, `preset-codex-extended`, `preset-codex-ptc`, and `preset-codex-creator`. Each entry in a preset's `plugins` list can be overridden.
 
 ## Changing a row
 
-The preset editor in the DSH web UI provides the simplest path. Saved changes are written to the profile's `cordis.patch.yml`.
+The preset editor in the DSH Web UI is the fastest way to adjust a row; saved edits are written to the profile's `cordis.patch.yml`.
 
-Alternatively, the override can be written by hand. A patch that targets the preset row replaces its entire `config`, so the preset should be copied from this package's `cordis.patch.yml`, modified as required, and placed in the profile patch:
+You can also write an override by hand. Targeting a preset row replaces its full `config`, so copy the preset block from this package's `cordis.patch.yml`, adjust it, and place it in your profile patch:
 
 ```yaml
 # ~/.dsh/profiles/web/cordis.patch.yml
-- id: preset-codex-inspired
+- id: preset-codex-extended
   name: '@deepseek-ai/dsh-agent-preset'
   config:
     id: codex
     name: Codex mode
     order: 5
     plugins:
-      # the full list from the package, with the desired changes
+      # full list from the package with your changes
 ```
 
-The patch row ids stay unchanged, so existing overrides keep targeting them; only the preset ids in `config` changed. The rows are `preset-codex-inspired` (`config.id` `codex-strict`), `preset-codex-extended` (`codex`), `preset-codex-ptc` (`codex-ptc`) and `preset-codex-creator` (`codex-creator`).
+The patch row IDs map to presets as follows: `preset-codex-inspired` (`codex-strict`), `preset-codex-extended` (`codex`), `preset-codex-ptc` (`codex-ptc`), and `preset-codex-creator` (`codex-creator`).
 
-DSH must be restarted afterwards. Sessions that are already open retain the previous preset.
+Restart DSH after editing `cordis.patch.yml`. Already-open sessions keep the previous preset definition.
 
-An override can also be tested without modifying the profile by passing it at startup with `dsh --profile web --patch ./my-override.yml`.
+To test an override without modifying the profile, pass `--patch` at startup: `dsh --profile web --patch ./my-override.yml`.
 
 ## Presets
 
-| Preset id | Display name | Composition |
+| Preset ID | Display name | Composition |
 | --- | --- | --- |
-| `codex` | Codex mode | The Codex tools, with host tools kept unless their names duplicate a Codex tool. |
-| `codex-strict` | Codex strict mode | The strict preset: five Codex tools, the `skill` loader and this package's skills, with every host tool hidden. |
-| `codex-ptc` | Codex PTC | The Codex tool set reached through `run_code`, plus DSH's standard delegation group. |
-| `codex-creator` | Codex Creator | The strict set plus Cordis inspection, the skill loader, and the plugin manager and market tools. |
+| `codex` | Codex mode | Codex tools, `skill`, delegation group, and all non-overlapping host tools. |
+| `codex-strict` | Codex strict mode | Five Codex tools, `skill`, and delegation group, with all other host tools hidden. |
+| `codex-ptc` | Codex PTC | Codex tools and delegation group accessed through `run_code`. |
+| `codex-creator` | Codex Creator | Codex mode tool surface plus Cordis inspection, plugin manager, and plugin market tools. |
 
-Codex PTC sets `complete: false` on its persona row so the deployment guidance stays below the Codex prompt, and keeps the free-form patch row disabled because PTC rejects direct tool calls other than `run_code`. Codex Creator's plugin manager and market rows are disabled unless the profile exposes a plugin context.
+Codex PTC sets `complete: false` and `suppressHarnessContext: true` on `persona` so the PTC transport instructions and tool SDK render below the Codex prompt and DSH self-development contexts stay hidden. It also leaves `freeform-patch` disabled because PTC accepts only `run_code` as a direct call. Codex Creator sets `suppressHarnessContext: false` on `persona`, and enables plugin manager and market tools whenever the profile exposes a plugin context.
 
 ## Settings
 
-The package also ships a host plugin with the id `@spectershell/dsh-harness-codex`. Its form appears on the bundle's own page in the DSH web UI: open the Plugins page, open the `@spectershell/dsh-harness-codex` bundle, and the form sits between the description and the row list. Saved values are written to the profile, and the preset rows read them on the next request, pre-step or tool sync, so no restart is needed.
+The host entry `@spectershell/dsh-harness-codex` registers a live settings form on this plugin's detail page under Plugins (and in DSH Settings). Saved values write to the profile and take effect on the next request, pre-step, or tool sync without restarting DSH.
 
-The row configuration in [cordis.patch.yml](../cordis.patch.yml) stays the fallback when the host plugin is not mounted, for example in a headless profile.
+When the host entry is absent (such as in a headless profile), the row configuration in [cordis.patch.yml](../cordis.patch.yml) acts as the fallback.
 
 | Field | Default | Effect |
 | --- | --- | --- |
 | Free-form apply_patch | Off | Sends `apply_patch` as an OpenAI Responses grammar tool for matching requests. See [freeform.md](freeform.md). |
-| Follow the Codex catalog | Off | Also matches models the bundled Codex catalog marks as free-form. |
-| Provider and model rules | Empty | The settings page lists the rules and adds them from provider and model dropdowns or a wildcard input. The stored form is one rule per line: `provider:model`, `provider:`, or `:model`. `*` is a glob. Rules add to the preset row's rules. An empty list leaves only the row rules. |
-| Tools kept visible | Empty | Comma or space separated tool names that stay visible inside the preset, added to the surface row's `allow` list. |
-| Project instruction budget | 32768 | UTF-8 bytes for project instruction files, 1024 to 262144. Overrides the `project-instructions` row's `maxBytes`. |
+| Follow the Codex catalog | Off | When Free-form `apply_patch` is on, matches every model listed in `prompts/codex/models.json` by prefix. |
+| Provider and model rules | Empty | Managed in the UI through provider/model pickers or a wildcard input, stored one rule per line (`provider:model`, `provider:`, or `:model`, with `*` globs). Appends to the preset row's rules. |
+| Tools kept visible | Empty | Comma- or space-separated tool names added to the `surface` row's `allow` list. |
+| Project instruction budget | 32768 | UTF-8 byte budget for project instruction files, from 1024 to 262144. Overrides `project-instructions.maxBytes`. |
 
-The free-form switch applies to the running preset: turning it on patches the adapter then, and turning it off restores it. The settings are shared by every session that uses the preset, including sessions that are already open.
+Toggling the free-form switch updates the active adapter live. Settings apply across all sessions using these presets, including open ones.
 
 ## Rows
 
 | Row | Plugin | Notes |
 | --- | --- | --- |
-| `persona` | `@spectershell/dsh-harness-codex/persona` | Selects the system prompt according to the model. `complete: false` keeps inherited prompt sections. |
+| `persona` | `@spectershell/dsh-harness-codex/persona` | Picks the system prompt for the active model. `complete: false` keeps inherited prompt sections; `suppressHarnessContext` controls `harness:source` and `app:web-surface` contexts. |
+| `time-context` | `@deepseek-ai/dsh-time-context` | Supplies current time context in all four presets. |
 | `agent-instructions` | `@deepseek-ai/dsh-agent-instructions` | Loads user-level instruction files. |
-| `project-instructions` | `@spectershell/dsh-harness-codex/instructions` | Loads project `AGENTS.md` files with Codex's precedence and 32 KiB budget. |
-| `exec` | `@spectershell/dsh-harness-codex/exec` | `exec_command` and `write_stdin`. Disabled on Windows. |
-| `patch` | `@spectershell/dsh-harness-codex/patch` | `apply_patch`, ported from Codex's own parser and text updater. Preserves BOM, per-line endings and matched context. |
-| `freeform-patch` | `@spectershell/dsh-harness-codex/freeform` | Free-form `apply_patch`, disabled by default. See [freeform.md](freeform.md). |
+| `project-instructions` | `@spectershell/dsh-harness-codex/instructions` | Loads project `AGENTS.md` / `AGENTS.override.md` files with Codex precedence and a 32 KiB budget. |
+| `exec` | `@spectershell/dsh-harness-codex/exec` | `exec_command` and `write_stdin` on POSIX (bash) and Windows (PowerShell + `node-pty`/ConPTY). |
+| `patch` | `@spectershell/dsh-harness-codex/patch` | `apply_patch`, ported from Codex's parser and updater. Preserves BOMs, per-line endings, and matched context. |
+| `freeform-patch` | `@spectershell/dsh-harness-codex/freeform` | Free-form `apply_patch` wire bridge, off by default. See [freeform.md](freeform.md). |
 | `update-plan` | `@spectershell/dsh-harness-codex/plan` | `update_plan`. No options. |
-| `view-image` | `@spectershell/dsh-harness-codex/image` | `view_image`. Requires a model with image input. |
-| `surface` | `@spectershell/dsh-harness-codex/surface` | Hides tools contributed by the profile. |
-| `skill-filesystem` | `@deepseek-ai/dsh-skill-filesystem` | Adds this package's `skills/` directory as a skill root. Codex mode, Codex strict mode and Creator. |
-| `tool-skill` | `@deepseek-ai/dsh-tool-skill` | The `skill` loader. Codex mode, Codex strict mode and Creator. |
-| `tool-cordis` | `@deepseek-ai/dsh-tool-cordis` | `cordis_inspect_list` and `cordis_inspect_query`. Creator only. |
-| `tool-plugin-manager` | `@deepseek-ai/dsh-plugin-manager/tools` | Plugin management tools. Creator only; disabled when no profile context exists. |
-| `tool-plugin-market` | `@deepseek-ai/dsh-plugin-market/tools` | Plugin market tools. Creator only; disabled when no profile context exists. |
-| `compaction` | `@spectershell/dsh-harness-codex/compaction` | Codex-style local compaction. |
-| `delegation` | `cordis:group` | The standard preset's delegation group, isolating `workflowEngine`. Codex PTC only. |
-| `tool-executor-ptc` | `@deepseek-ai/dsh-tool-executor-ptc` | Makes `run_code` the only directly callable tool. Codex PTC only. |
+| `view-image` | `@spectershell/dsh-harness-codex/image` | `view_image`. Requires a vision-capable model. |
+| `surface` | `@spectershell/dsh-harness-codex/surface` | Filters inherited host tools via `ctx.tools.names().restrictable`. |
+| `skill-filesystem` | `@deepseek-ai/dsh-skill-filesystem` | Registers this package's `skills/` directory as a skill root. Mounted in Codex mode, Codex strict mode, and Codex Creator. |
+| `tool-skill` | `@deepseek-ai/dsh-tool-skill` | Exposes `skill`. Mounted in Codex mode, Codex strict mode, and Codex Creator. |
+| `tool-cordis` | `@deepseek-ai/dsh-tool-cordis` | Exposes `cordis_inspect_list` and `cordis_inspect_query`. Codex Creator only. |
+| `tool-plugin-manager` | `@deepseek-ai/dsh-plugin-manager/tools` | Plugin management tools. Codex Creator only; active when `profileContext` exists. |
+| `tool-plugin-market` | `@deepseek-ai/dsh-plugin-market/tools` | Plugin market tools. Codex Creator only; active when `profileContext` exists. |
+| `delegation` | `cordis:group` | Standard DSH delegation group (`subagent`, `subagent_fork`, `workflow`), isolating `workflowEngine`. Mounted in all four presets. |
+| `compaction` | `cordis:group` | Codex-style local compaction (`@spectershell/dsh-harness-codex/compaction`) and `/compact`, isolating `compaction`. Mounted in all four presets. |
+| `tool-registry-ptc` | `@deepseek-ai/dsh-tool-registry-ptc` | Routes all preset tools through `run_code`. Codex PTC only. |
 
 ### surface
 
-The preset hides every tool registered by the profile, such as `working_directory`, skills and MCP tools. The `allow` list names exceptions that remain visible:
+In **Codex strict mode** (`codex-strict`), the surface row hides every restrictable host tool outside its `allow` list:
 
 ```yaml
 - id: surface
-  name: @spectershell/dsh-harness-codex/surface
+  name: '@spectershell/dsh-harness-codex/surface'
   config:
     allow: [exec_command, write_stdin, apply_patch, update_plan, view_image, skill, web_search]
 ```
 
-The five Codex tools and `skill` should remain in the list. If the profile registers a tool with the same name as one of them, the preset's own tool takes precedence. An allow-only mask also filters the preset's own rows when an Agent views them, so every tool the preset mounts needs an entry. Codex Creator lists `cordis_inspect_list`, `cordis_inspect_query` and `skill` for that reason.
+Keep the five Codex tools and `skill` in `allow`. If a profile registers a tool with a colliding name, the preset's own registration takes precedence.
 
-**Codex mode** (`codex`) mounts the same plugins and differs only in the `surface` row, which uses a fixed `deny` list instead of hiding all host tools:
+**Codex mode** (`codex`), **Codex PTC** (`codex-ptc`), and **Codex Creator** (`codex-creator`) use a `deny` list that hides only built-ins duplicated by Codex tools:
 
 ```yaml
 - id: surface
-  name: @spectershell/dsh-harness-codex/surface
+  name: '@spectershell/dsh-harness-codex/surface'
   config:
     deny: [read, write, edit, glob, grep, read_image, bash, pwsh, todo_write]
     allow: [exec_command, write_stdin, apply_patch, update_plan, view_image]
 ```
 
-In this mode a host tool is hidden only when its name is on the list, so tools from plugins installed later remain available. `allow` still protects the five Codex names, and the preset's own `skill` row is visible because the deny list does not name it. **Codex PTC** (`codex-ptc`) uses the same deny list.
+Host and third-party plugin tools outside that `deny` list remain visible, and `allow` keeps the five Codex tools exposed.
 
 ### project-instructions
 
-Project instruction files are loaded with Codex's precedence: within each directory, `AGENTS.override.md` replaces `AGENTS.md`, and optional fallback filenames can be added. Files are read from the project root down to the working directory, up to 32 KiB in total.
+Project instructions follow Codex's lookup rules: inside each directory, `AGENTS.override.md` takes precedence over `AGENTS.md`, followed by any configured `fallbackFilenames`. Files load from the project root down to the working directory within the byte budget:
 
 ```yaml
 - id: project-instructions
-  name: @spectershell/dsh-harness-codex/instructions
+  name: '@spectershell/dsh-harness-codex/instructions'
   config:
     maxBytes: 32768
     projectRootMarkers: [.git]
@@ -115,8 +118,8 @@ Project instruction files are loaded with Codex's precedence: within each direct
 
 ## Sandbox and approvals
 
-Commands run under the session's DSH access mode. When a command is blocked, the model may retry it with `sandbox_permissions: "require_escalated"` and a `justification`. DSH then presents an approval prompt to allow that single command outside the sandbox.
+Commands execute under the session's DSH sandbox policy. When a command is blocked, the model can retry with `sandbox_permissions: "require_escalated"` and a `justification`, prompting the user to approve that single call outside the sandbox.
 
 ## Windows
 
-`exec_command` and `write_stdin` require bash and are disabled on Windows. The remainder of the preset operates normally.
+`exec_command` and `write_stdin` run on Windows using PowerShell for command execution, `node-pty` / ConPTY for `tty: true` sessions, and standard pipes for non-TTY calls. Matching Codex, Windows enforces a 10,000 ms minimum initial `yield_time_ms`.
