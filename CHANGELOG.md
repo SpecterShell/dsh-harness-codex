@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-19
+
+### Added
+
+- Support for DeepSeek Harness `0.3.0` (`engines.dsh: >=0.3.0-rc.1 <0.4.0-0`), including DSH `0.3.0-rc.2` host contract proofs and packed consumer verification on Linux and Windows CI.
+- Windows interactive shell execution support for `exec_command` and `write_stdin` via `node-pty` / ConPTY with unified idempotent teardown and pipe fallback.
+- Upstream Codex parity coverage across `exec_command`, `write_stdin`, `apply_patch`, `update_plan`, `view_image`, instructions, compaction, and persona prompts.
+
+### Changed
+
+- Decoupled the browser bundle (`lib/client.js`) from `@deepseek-ai/dsh-client-ui-primitives` with self-owned, prefix-scoped settings controls and conversation toolviews (`TerminalBlock`, `DiffBlock`, `Tag`, `TextShimmer`, inline outline icons) using DSH theme tokens (`--dsw-alias-*`), so `lib/client.js` requires only `react`.
+- Updated tool surface restriction to use DSH 0.3.0's `ctx.tools.names().restrictable`, while keeping `run_code` accessible in `codex-ptc`.
+- Updated compaction, instructions, and image reading to align with DSH 0.3.0 APIs (`ctx.fs.readByteRange()`, `ctx.llm.resolveModelInfo()`, `agent/disposed`).
+- Optimized hot paths in freeform rule compilation caching, output truncation/line counting, and patch sequence matching.
+
+### Fixed
+
+- Prevented `parseProcessStatus` from misinterpreting `Process exited` or `Process running` lines appearing inside command stdout by splitting on `Output:` first, including CRLF output.
+- Fixed ConPTY handle cleanup across error and timeout paths without relying on private `node-pty` internals.
+
 ## [0.3.2] - 2026-11-19
 
 ### Added
@@ -91,6 +111,8 @@ First public release, under the Apache-2.0 license.
 - A settings form on the plugin's detail page and in DSH settings, backed by a live `codexSettings` service, for the free-form rules, the tools kept visible and the project instruction budget.
 - CI on Linux and macOS, CodeQL, OpenSSF Scorecard and Dependabot. Releases carry a build-provenance attestation and stage on npm with provenance.
 
+[0.4.0]: https://github.com/SpecterShell/dsh-harness-codex/releases/tag/v0.4.0
+[0.3.2]: https://github.com/SpecterShell/dsh-harness-codex/releases/tag/v0.3.2
 [0.3.1]: https://github.com/SpecterShell/dsh-harness-codex/releases/tag/v0.3.1
 [0.3.0]: https://github.com/SpecterShell/dsh-harness-codex/releases/tag/v0.3.0
 [0.2.1]: https://github.com/SpecterShell/dsh-harness-codex/releases/tag/v0.2.1

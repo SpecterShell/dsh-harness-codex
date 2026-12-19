@@ -15,8 +15,8 @@
  */
 import { createElement as h, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { DiffBlock, IconChecklistOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconCodeOutlineRegular, Tag, TerminalBlock, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { DiffBlockLabels, TerminalBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
+import { DiffBlock, IconChecklistOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconCodeOutlineRegular, Tag, TerminalBlock, TextShimmer } from './ui-primitives.ts'
+import type { DiffBlockLabels, TerminalBlockLabels } from './ui-primitives.ts'
 import {
   execModel, formatDuration, planItems, resultDiffs, resultImage, patchSummary, singleResultText,
 } from './client-toolview-model.ts'
