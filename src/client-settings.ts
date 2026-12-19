@@ -11,8 +11,8 @@
  */
 import { createElement as h, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { SegmentedControl, SettingsForm, SettingsFormModel, SettingsValueField, settingsNumberField } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { SettingsFieldSpec, SettingsFieldState, SettingsFormScope, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives'
+import { SegmentedControl, SettingsForm, SettingsFormModel, SettingsValueField, settingsNumberField } from './ui-primitives.ts'
+import type { SettingsFieldSpec, SettingsFieldState, SettingsFormScope, SettingsFormShell } from './ui-primitives.ts'
 import { addRule, formatRuleList, parseRuleEntry, parseRuleList, removeRuleAt } from './config.ts'
 import type { RuleText } from './config.ts'
 import { isRecord } from './guards.ts'

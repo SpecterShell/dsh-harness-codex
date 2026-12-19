@@ -4,13 +4,14 @@
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-  // The installed client entry adds the settings form, whose React and
-  // ui-primitives imports resolve from the browser module table.
+  // The installed client entry adds the settings form and toolviews, whose
+  // React imports resolve from the browser module table without relying on
+  // internal DSH UI packages.
   entry: { client: 'src/client.ts' },
   outDir: 'lib',
   format: 'cjs',
   inputOptions: { platform: 'browser' },
-  deps: { neverBundle: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'] },
+  deps: { alwaysBundle: ['diff'], onlyBundle: ['diff'], neverBundle: ['react'] },
   target: 'chrome120',
   dts: false,
   sourcemap: false,
