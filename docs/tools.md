@@ -2,29 +2,29 @@
 
 [简体中文](tools.zh-Hans.md)
 
-The presets expose five Codex tools. Their names, parameters and output text follow Codex, so models trained on Codex can use them directly. Codex PTC reaches them from inside `run_code`, and Creator adds its own tools.
+The presets expose five Codex tools. Their names, parameters, and output conventions follow Codex, with adaptations for DSH's runtime and approval system, so models trained on Codex can call them directly. Codex PTC accesses them through `run_code`, and Codex Creator adds DSH plugin-authoring tools alongside them.
 
 ## exec_command
 
-Runs a shell command in a new process and returns its output. A command that is still running when the wait ends returns a session identifier instead of an exit code, and the session continues in the background.
+Runs a shell command in a fresh process and returns its output. If the command is still running when the wait window ends, the reply returns a session ID and the process continues in the background.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `cmd` | string | required | Shell command to execute. |
-| `workdir` | string | turn's working directory | Working directory for the command. |
-| `tty` | boolean | `false` | `true` allocates a PTY. Omitted or `false` uses plain pipes. |
-| `yield_time_ms` | number | 10000 | Wait before yielding output. Effective range is 250–30000 ms on POSIX and 10000–30000 ms on Windows. |
-| `max_output_tokens` | number | 10000 | Output token budget. Larger requests are capped. |
-| `sandbox_permissions` | string | `use_default` | `require_escalated` retries the command outside the sandbox, after user approval. Only present when the deployment confines commands. |
-| `justification` | string | — | One sentence for the user, required with `require_escalated`. |
+| `cmd` | string | required | Shell command to run. |
+| `workdir` | string | turn working directory | Working directory for the command. |
+| `tty` | boolean | `false` | Set `true` to allocate a PTY (`node-pty`/ConPTY on Windows); omit or set `false` for standard pipes. |
+| `yield_time_ms` | number | 10000 | Wait before yielding output. Clamped to 250 to 30000 ms on POSIX, and 10000 to 30000 ms on Windows. |
+| `max_output_tokens` | number | 10000 | Output token budget. Larger values are capped. |
+| `sandbox_permissions` | string | `use_default` | Set `require_escalated` to retry outside the sandbox after user approval. Present only when the deployment confines commands. |
+| `justification` | string | none | One sentence explaining why escalation is needed; required with `require_escalated`. |
 
-Every call starts a fresh process: `cd`, exported variables and shell functions do not carry over to the next call. Output is collected incrementally, so a session's replies never repeat or lose bytes. Output is capped at 1 MiB per process, and each reply is truncated to its token budget in Codex's format, keeping the head and tail.
+Every call starts an independent process: `cd`, environment exports, and shell functions stay scoped to that call. Output streams incrementally without repeating or dropping bytes, capped at 1 MiB per process. Each reply truncates to its token budget using Codex's head-and-tail format.
 
 ### Examples
 
 #### Fast command
 
-A command that finishes inside the wait returns its exit code and output.
+A command that finishes within the wait window returns its exit code and output.
 
 Input
 
@@ -46,7 +46,7 @@ Output:
 
 #### Command still running
 
-A command that outlives the wait returns a session identifier. The session continues in the background.
+A command that outlives the wait window returns a session ID and keeps running in the background.
 
 Input
 
@@ -67,33 +67,33 @@ Output:
 tick 1
 ```
 
-When the command has finished, the reply carries `Process exited with code N` and no session identifier.
+Once the process exits, the next poll reports `Process exited with code N` with no session ID.
 
 ### Special cases
 
-- Independent processes: two calls share no state, so a `cd` or an export in one is invisible to the next.
-- Cancellation while the first wait runs kills the process. Cancellation of a `write_stdin` poll leaves it running.
+- Two calls share no shell state, so `cd` or exported variables from one call never leak into the next.
+- Cancelling the initial `exec_command` wait terminates the process. Cancelling a `write_stdin` poll leaves the background process running.
 
 ## write_stdin
 
-Polls a running session for new output, or sends input to one started with `tty: true`.
+Polls a running session for new output, or writes input to a session started with `tty: true`.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `session_id` | number | required | Identifier from a running `exec_command` reply. |
-| `chars` | string | empty | Bytes to write to the session. Empty polls without writing. |
-| `yield_time_ms` | number | 250 | Wait before yielding. Writes cap at 30000 ms, and empty polls clamp to 5000–300000 ms. |
+| `session_id` | number | required | Session ID returned by a running `exec_command` call. |
+| `chars` | string | empty | Bytes to send to the session. Pass an empty string to poll. |
+| `yield_time_ms` | number | 250 | Wait before yielding. Writes cap at 30000 ms; empty polls clamp to 5000 to 300000 ms. |
 | `max_output_tokens` | number | 10000 | Output token budget. |
 
-Sessions belong to the agent that started them, so a session identifier cannot be used from another agent. Non-TTY sessions close their stdin: writing ordinary text fails, and the bare control character `Ctrl-C` ends the process. Sessions that finish keep their final output available for one last poll, and are dropped afterwards. An agent may hold at most 64 sessions. The oldest are terminated when the cap is reached, and ending the agent or unloading the preset terminates everything it left running.
+Sessions belong to the agent that started them, so another agent cannot poll or write to them. Non-TTY sessions close stdin: ordinary text fails with `stdin is closed`, while sending bare `Ctrl-C` (`\u0003`) terminates the process. Finished sessions keep their final output available for one last poll before cleanup. Each agent can hold up to 64 active sessions; exceeding the limit terminates the oldest sessions. Disposing the agent or unloading the preset terminates every remaining session.
 
-The reply uses the same format as `exec_command`, with the output produced since the previous reply for that session.
+Replies use the same envelope as `exec_command`, containing only output produced since the previous reply.
 
 ### Examples
 
 #### Poll until exit
 
-Polling the session from the previous example with empty `chars` returns the remaining ticks, then the exit code.
+Polling the running session above with empty `chars` returns the remaining ticks and the exit code.
 
 Input
 
@@ -118,7 +118,7 @@ tick 3
 
 #### Write to a TTY session
 
-A session started with `tty: true` accepts input. A non-TTY session rejects ordinary input with `stdin is closed`.
+A session started with `tty: true` accepts keyboard input.
 
 Input
 
@@ -142,12 +142,12 @@ codex hello codex
 
 ### Special cases
 
-- A session identifier from another agent is rejected, as is an identifier whose process has already been collected.
-- `Ctrl-C` as the whole `chars` value ends a non-TTY session instead of failing.
+- Session IDs belonging to another agent or to an already-collected process are rejected.
+- Sending bare `Ctrl-C` (`\u0003`) as the entire `chars` value terminates a non-TTY session.
 
 ## apply_patch
 
-Creates, updates, moves and deletes UTF-8 text files with a Codex patch:
+Creates, updates, moves, and deletes UTF-8 text files using Codex's patch format:
 
 ```text
 *** Begin Patch
@@ -160,11 +160,11 @@ Creates, updates, moves and deletes UTF-8 text files with a Codex patch:
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `input` | string | required | The patch text. |
-| `sandbox_permissions` | string | `use_default` | `require_escalated` retries the patch outside the sandbox, after user approval. Only present when the deployment confines file writes. |
-| `justification` | string | — | One sentence for the user, required with `require_escalated`. |
+| `input` | string | required | Patch text. |
+| `sandbox_permissions` | string | `use_default` | Set `require_escalated` to retry outside the sandbox after user approval. Present only when the deployment confines file writes. |
+| `justification` | string | none | One sentence explaining why escalation is needed; required with `require_escalated`. |
 
-The grammar supports `*** Add File`, `*** Update File`, `*** Delete File` and `*** Move to:`. The whole patch is checked before anything is written, and a rejected patch changes nothing. When application starts, operations run in order and stop at the first failure. There is no rollback, so the report lists what was already changed:
+Supported operations are `*** Add File`, `*** Update File`, `*** Delete File`, and `*** Move to:`. The whole patch is verified before any file is written, so a rejected patch touches nothing. Once commits begin, operations execute in order and stop on the first failure without rollback, reporting everything already written:
 
 ```text
 Success. Updated the following files:
@@ -172,20 +172,20 @@ A src/util.ts
 M src/app.ts
 ```
 
-A partial failure reports the completed operations first, then the failed one with its patch line, then the ones that were not executed.
+On partial failure, the report lists completed operations first, then the failing operation with its patch line number, then the skipped operations.
 
-The implementation is this package's own port of Codex's patch parser and text updater, adapted to DSH's filesystem service and sandbox. It follows Codex's rules: a UTF-8 BOM is preserved, each source line keeps its own ending (CRLF, LF or a lone CR) and a replacement or inserted line takes the file's first ending, context lines matched by the fuzzy passes keep the spelling they have in the file, an empty patch is rejected, and an insertion marked `*** End of File` lands after the file's true last line. The JSON `input` field, the permission checks and the structured result are DSH's. With the free-form bridge enabled, GPT models receive this tool in Codex's grammar form. See [freeform.md](freeform.md).
+This package carries its own TypeScript port of Codex's patch parser and text updater wired to DSH's filesystem service and sandbox. UTF-8 BOMs survive edits, each source line keeps its original ending (CRLF, LF, or lone CR), inserted or replaced lines adopt the file's first line ending, fuzzy context matches keep the original file spelling, empty patches are rejected, and `*** End of File` appends after the true final line. Enabling the free-form bridge sends this tool to matching GPT routes in Codex's Lark-grammar format; see [freeform.md](freeform.md).
 
 ## update_plan
 
-Replaces the session's plan, shown in the To-dos panel.
+Replaces the session's plan displayed in the To-dos panel.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `plan` | array | required | The steps. Each item has a `step` text and a `status` of `pending`, `in_progress` or `completed`. |
-| `explanation` | string | — | Optional explanation for this plan update. |
+| `plan` | array | required | Ordered steps, each with `step` text and `status` (`pending`, `in_progress`, or `completed`). |
+| `explanation` | string | none | Optional summary of the plan change. |
 
-The reply is `Plan updated`. The plan is stored in the DSH todo projection, so it appears in the To-dos panel and survives session replay.
+Returns `Plan updated`. The plan lives in DSH's todo projection, so it appears in the To-dos panel and survives session replay.
 
 ### Examples
 
@@ -211,17 +211,17 @@ Plan updated
 
 ### Special cases
 
-- More than one step may be `in_progress`, matching Codex's handler.
+- Multiple steps can be `in_progress` at once, matching Codex's runtime handler.
 
 ## view_image
 
-Reads a local image file and attaches it to the conversation so the model can see it.
+Reads a local image file and attaches it to the conversation for vision-capable models.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `path` | string | required | Local filesystem path to an image file. |
+| `path` | string | required | Local path to an image file. |
 
-PNG, JPEG, WebP and GIF are accepted, subject to the deployment's size and pixel limits. The tool refuses models without image input. A downscaled image reports the scale factor so coordinates can be converted back to the original file. The reply carries the image as an attachment, with a text envelope:
+Accepts PNG, JPEG, WebP, and GIF within the deployment's size and pixel limits, and rejects models without image input support. When an image is downscaled, the reply includes the scale factor so coordinates map back to the original dimensions. The tool attaches the image alongside a text envelope:
 
 ```text
 <path>/tmp/diagram.png</path>
@@ -253,8 +253,6 @@ image/png image, 96x96 px, 356 bytes
 </content>
 ```
 
-The model receives the image attachment with the reply.
-
 ### Special cases
 
-- A missing file, non-image bytes, or an image over the deployment's limits is rejected with the reason.
+- Missing files, non-image payloads, and images exceeding deployment limits fail with an explicit error reason.

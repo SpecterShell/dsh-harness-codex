@@ -5,7 +5,7 @@
 
 [简体中文](README.zh-Hans.md)
 
-An agent preset for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) that reproduces the working style of OpenAI Codex. The agent reads and searches through the shell, edits files with `apply_patch`, and runs each command in its own process. Tool names, schemas, output formats and prompts follow Codex, so GPT models operate as they were trained to. Other models receive the same tools with a prompt written for them.
+An agent preset bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) that reproduces the OpenAI Codex workflow on Linux, macOS, and Windows. The agent inspects files through the shell, edits code with `apply_patch`, and runs each command in its own process. The tools follow Codex's conventions, with adaptations for DSH's runtime and approval system, so GPT models work as trained. Other models get the same tools paired with a dedicated prompt.
 
 ## Installation
 
@@ -13,7 +13,7 @@ An agent preset for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-h
 dsh plugin --profile web add @spectershell/dsh-harness-codex
 ```
 
-After restarting DSH, the **Codex mode**, **Codex strict mode**, **Codex PTC** and **Codex Creator** presets are available when a session is started. The package requires DSH 0.3.0-rc.1 or a later 0.3 release and Node.js 24.9 or newer.
+Restart DSH after installation. New sessions then offer **Codex mode**, **Codex strict mode**, **Codex PTC**, and **Codex Creator**. Requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 24.9 or later.
 
 ## Features
 
@@ -21,67 +21,68 @@ After restarting DSH, the **Codex mode**, **Codex strict mode**, **Codex PTC** a
 
 | Preset | Description |
 | --- | --- |
-| **Codex mode** | The Codex tools plus the host tools that do not overlap with them. <ul><li>Hides only the built-ins that duplicate a Codex tool (`read`, `write`, `edit`, `glob`, `grep`, `read_image`, `bash`, `pwsh`, `todo_write`)</li><li>Everything else passes through, including tools from plugins installed later</li><li>Subagents, messaging and workflows for delegation</li></ul> |
-| **Codex strict mode** | The strict preset: the model sees only the Codex tools. <ul><li>Five Codex tools, plus the `skill` loader for the skills this package ships</li><li>Tools contributed by other profile plugins are hidden</li><li>Subagents, messaging and workflows for delegation</li></ul> |
-| **Codex PTC** | The Codex tools reached from inside one program per call. <ul><li>`run_code` is the only tool called directly; every Codex tool is available inside the program</li><li>Carries the delegation group from DSH's standard preset, so `subagent`, `subagent_fork` and `workflow` work from a program</li><li>The persona keeps the inherited guidance instead of replacing it, and the free-form patch bridge stays off because PTC rejects direct tool calls other than `run_code`</li></ul> |
-| **Codex Creator** | The strict tool set plus the tools for writing DSH plugins. <ul><li>`cordis_inspect_list` and `cordis_inspect_query` for the live runtime API</li><li>The `skill` loader</li><li>The plugin manager and market tools when the profile exposes a plugin context</li></ul> |
+| **Codex mode** | The Codex tool set alongside non-overlapping host tools. <ul><li>Hides built-ins duplicated by Codex (`read`, `write`, `edit`, `glob`, `grep`, `read_image`, `bash`, `pwsh`, `todo_write`)</li><li>Keeps all other host and third-party plugin tools visible</li><li>Includes `skill` plus subagents, messaging, and workflows for delegation</li></ul> |
+| **Codex strict mode** | By default, exposes the five Codex tools, `skill`, and delegation tools. <ul><li>Five Codex tools plus the `skill` loader for bundled skills</li><li>Hides all other profile plugin tools unless added to `surfaceAllow`</li><li>Includes subagents, messaging, and workflows for delegation</li></ul> |
+| **Codex PTC** | Exposes the Codex tool set inside `run_code`. <ul><li>`run_code` is the only direct tool call; every Codex tool and delegation helper (`subagent`, `subagent_fork`, `workflow`) runs inside the program</li><li>Sets `complete: false` on the persona so the PTC transport instructions and tool SDK render below it, keeping DSH self-development contexts hidden</li><li>Keeps the free-form patch bridge off because PTC accepts only `run_code` directly</li></ul> |
+| **Codex Creator** | Combines the Codex mode tool surface with DSH plugin-authoring tools. <ul><li>Adds `cordis_inspect_list` and `cordis_inspect_query` for runtime inspection</li><li>Adds plugin manager and plugin market tools when the profile provides a plugin context</li><li>Keeps DSH self-development runtime contexts visible (`suppressHarnessContext: false`)</li></ul> |
 
-User-level and project-level `AGENTS.md` files continue to apply in all four.
+User-level and project-level `AGENTS.md` files apply in all four presets.
 
 ### Tools
 
 | Tool | Description |
 | --- | --- |
-| `exec_command` | Runs a command in a new process. Returns its output, or a session identifier if it is still running. |
-| `write_stdin` | Polls a running session, or sends input to one started with `tty: true`. |
-| `apply_patch` | Edits files with a Codex patch. |
-| `update_plan` | Updates the plan shown in the To-dos panel. |
-| `view_image` | Shows a local image to the model. |
+| `exec_command` | Runs a shell command in a fresh process (bash on POSIX, PowerShell on Windows). Returns output, or a session ID if the process is still running. |
+| `write_stdin` | Polls a running session for output, or writes input to a TTY session (`tty: true`). |
+| `apply_patch` | Applies Codex-format patches to UTF-8 text files. |
+| `update_plan` | Replaces the plan shown in the To-dos panel. |
+| `view_image` | Attaches a local image file to the conversation for vision-capable models. |
 
-The parameter and behavior details are in [docs/tools.md](docs/tools.md). The Codex mode, Codex strict mode and Creator presets also expose `skill`.
+See [docs/tools.md](docs/tools.md) for parameters and examples. Codex mode, Codex strict mode, and Codex Creator also expose `skill`.
 
 ### Skills
 
-The package ships the `review-agent` skill, adapted from Codex's review-agent sample and licensed under the Apache License 2.0 as recorded in [NOTICE](NOTICE). The skill provider mounted by the Codex mode, Codex strict mode and Creator presets points at this package's [skills/](skills/) directory, so the model can load the review methodology whenever a change needs reviewing. The PTC preset leaves the skill rows out: PTC accepts only `run_code` as a direct call, and instructions fetched inside a program would reach the program result rather than the model as skill instructions. Codex's other bundled skills (image generation, OpenAI product documentation, the TUI statusline) depend on Codex features DSH does not have, so they are not ported. Image generation through the ChatGPT subscription is already covered by dsh-codex-subscription.
+This package bundles the `review-agent` skill adapted from OpenAI Codex under the Apache License 2.0 (see [NOTICE](NOTICE)). Codex mode, Codex strict mode, and Codex Creator mount [skills/](skills/) through DSH's filesystem skill provider so the model can load the review checklist on demand. Codex PTC omits skill rows because PTC accepts only `run_code` as a direct call, where fetched skill text would return inside program output as ordinary data. Codex's other bundled skills (image generation, OpenAI product docs, TUI statusline) depend on Codex-only runtime features and are omitted; ChatGPT subscription image generation is covered by `dsh-codex-subscription`.
 
 ### Prompts
 
-The preset selects a system prompt from the model. GPT models receive Codex's own prompt for that model, taken from Codex's model catalog. Other models receive [prompts/original.md](prompts/original.md).
+The persona selects a system prompt based on the active model ID. Catalog GPT models receive their exact Codex prompt from `prompts/codex/models.json`. Unlisted OpenAI-family models use Codex's fallback prompt, and all other models use [prompts/original.md](prompts/original.md).
 
 | File | Used for |
 | --- | --- |
-| [prompts/original.md](prompts/original.md) | Every non-OpenAI model |
-| [prompts/codex/prompt.md](prompts/codex/prompt.md) | OpenAI-style models outside the catalog |
-| [prompts/codex/gpt-5.5.md](prompts/codex/gpt-5.5.md) | gpt-5.5 |
-| [prompts/codex/gpt-5.6-sol.md](prompts/codex/gpt-5.6-sol.md) | gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review, gpt-daybreak-blue-latest |
-| [prompts/codex/gpt-6-astra.md](prompts/codex/gpt-6-astra.md) | gpt-6-astra, gpt-6.1-terra |
-| [prompts/codex/gpt-6-luna.md](prompts/codex/gpt-6-luna.md) | gpt-6-luna |
-| [prompts/codex/gpt-6-sol.md](prompts/codex/gpt-6-sol.md) | gpt-6-sol |
-| [prompts/codex/gpt-6.1-sol.md](prompts/codex/gpt-6.1-sol.md) | gpt-6.1-sol |
-| [prompts/codex/gpt-6.2-sol.md](prompts/codex/gpt-6.2-sol.md) | gpt-6.2-sol, gpt-6.2-astra |
-| [prompts/codex/gpt-daybreak-red-latest.md](prompts/codex/gpt-daybreak-red-latest.md) | gpt-daybreak-red-latest |
-| [prompts/codex/compact-prompt.md](prompts/codex/compact-prompt.md) | Compaction request |
+| [prompts/original.md](prompts/original.md) | All non-OpenAI models |
+| [prompts/codex/prompt.md](prompts/codex/prompt.md) | OpenAI-family models outside the catalog |
+| [prompts/codex/gpt-5.5.md](prompts/codex/gpt-5.5.md) | `gpt-5.5` |
+| [prompts/codex/gpt-5.6-sol.md](prompts/codex/gpt-5.6-sol.md) | `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `codex-auto-review`, `gpt-daybreak-blue-latest` |
+| [prompts/codex/gpt-6-astra.md](prompts/codex/gpt-6-astra.md) | `gpt-6-astra`, `gpt-6.1-terra` |
+| [prompts/codex/gpt-6-luna.md](prompts/codex/gpt-6-luna.md) | `gpt-6-luna` |
+| [prompts/codex/gpt-6-sol.md](prompts/codex/gpt-6-sol.md) | `gpt-6-sol` |
+| [prompts/codex/gpt-6.1-sol.md](prompts/codex/gpt-6.1-sol.md) | `gpt-6.1-sol` |
+| [prompts/codex/gpt-6.2-sol.md](prompts/codex/gpt-6.2-sol.md) | `gpt-6.2-sol`, `gpt-6.2-astra` |
+| [prompts/codex/gpt-6.3-astra.md](prompts/codex/gpt-6.3-astra.md) | `gpt-6.3-astra` |
+| [prompts/codex/gpt-daybreak-red-latest.md](prompts/codex/gpt-daybreak-red-latest.md) | `gpt-daybreak-red-latest` |
+| [prompts/codex/compact-prompt.md](prompts/codex/compact-prompt.md) | Compaction prompt |
 | [prompts/codex/compact-summary-prefix.md](prompts/codex/compact-summary-prefix.md) | Compaction summary prefix |
 
-The catalog files are generated from a Codex checkout. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Catalog files are extracted from a pinned Codex checkout. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Instructions
 
-Project instruction files load with Codex's precedence: within each directory, `AGENTS.override.md` replaces `AGENTS.md`, and the chain runs from the project root down to the working directory under a 32 KiB budget. User-level files continue to come from DSH, and project files are re-read at every step.
+Project instruction files follow Codex's lookup rules: inside each directory, `AGENTS.override.md` takes precedence over `AGENTS.md`, walking from the project root down to the working directory within a 32 KiB UTF-8 byte budget. DSH continues to load user-level files, and project files are re-read before each step.
 
 ### Free-form patches
 
-Codex presents `apply_patch` to GPT models as a free-form grammar tool rather than a JSON function. This package can reproduce that behavior on any provider that speaks the OpenAI Responses API, including the ChatGPT subscription, OpenRouter and compatible endpoints. The feature is disabled by default. See [docs/freeform.md](docs/freeform.md).
+Codex exposes `apply_patch` to GPT models as a Lark-grammar custom tool. This package reproduces that wire format on any OpenAI Responses API route, including the ChatGPT subscription, OpenRouter, and compatible endpoints. It is disabled by default; see [docs/freeform.md](docs/freeform.md).
 
 ### Compaction
 
-The preset replaces DSH's own compaction engine with a local one that follows Codex's rule. When the context approaches 90% of the model's window, the history is replaced by a summary plus the newest original user messages that fit in 20,000 tokens. `/compact` runs the same engine on demand, automatic compaction that would not shrink the context is skipped, and a failed summary leaves the context untouched.
+Each preset replaces DSH's default compaction engine with a local Codex-style engine. When estimated context approaches 90% of the model's window, history is condensed into a summary plus the newest original user messages fitting within 20,000 tokens. `/compact` runs the same engine on demand. Automatic compaction skips runs that would fail to shrink context, and a failed summary leaves context unchanged.
 
-Cloud compaction is not part of this package. Server-side compaction belongs to provider plugins such as [dsh-codex-subscription](https://github.com/WSL043/dsh-codex-subscription), which the ChatGPT subscription already supplies.
+Server-side cloud compaction belongs to provider plugins such as [dsh-codex-subscription](https://github.com/WSL043/dsh-codex-subscription) and is outside this package.
 
 ## Settings
 
-The plugin's settings form, rendered in the DSH settings and on the plugin's detail page under Plugins, holds the free-form patch controls, the surface allow list and the project instruction budget. Saved values apply live and need no restart. The same values are served as JSON at `/codex/settings.json` for diagnostics. The fields are listed in [docs/configuration.md](docs/configuration.md).
+The settings form appears on this plugin's detail page under Plugins and in DSH Settings. It controls the free-form patch bridge, the tool surface allow list, and the project instruction byte budget. Saved edits take effect live without restarting DSH. The same values are exposed as JSON at `/codex/settings.json` for diagnostics. See [docs/configuration.md](docs/configuration.md) for every field.
 
 ## Documentation
 
@@ -101,8 +102,8 @@ pnpm build
 pnpm test
 ```
 
-The tests require a DSH installation (`npm install -g @deepseek-ai/dsh`). [CONTRIBUTING.md](CONTRIBUTING.md) describes how to link a local build into a test profile and how to run the evaluation.
+Tests require an installed DSH host (for example, `npm install -g @deepseek-ai/dsh@0.3.0-rc.2`, or point `DSH_PACKAGE_ROOT` / `DSH_NATIVE_ANCHOR` at another installation). See [CONTRIBUTING.md](CONTRIBUTING.md) for local profile linking and benchmark setup.
 
 ## License
 
-[Apache-2.0](LICENSE). Attribution for the bundled Codex material is in [NOTICE](NOTICE).
+[Apache-2.0](LICENSE). Attribution for bundled Codex material is in [NOTICE](NOTICE).

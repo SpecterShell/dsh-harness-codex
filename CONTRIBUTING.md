@@ -1,10 +1,10 @@
 # Contributing
 
-Bug reports and pull requests are welcome. For anything larger than a small fix, please open an issue first so the approach can be agreed on.
+Bug reports and pull requests are welcome. Open an issue first for larger changes so we can agree on the design before writing code.
 
 ## Setup
 
-The project requires Node.js 24.9 or newer, pnpm, and DeepSeek Harness 0.3.0-rc.2:
+Requires Node.js 24.9 or later, pnpm, and DeepSeek Harness 0.3.0-rc.2:
 
 ```sh
 npm install -g @deepseek-ai/dsh@0.3.0-rc.2
@@ -16,15 +16,17 @@ pnpm build
 
 ```sh
 pnpm typecheck
-pnpm test          # plugin tests, run against the installed DSH
-pnpm test:proofs   # lower-level checks of the DSH APIs the plugins use
+pnpm test          # unit and preset tests against the installed DSH host
+pnpm test:proofs   # DSH 0.3.0-rc.2 host contract proofs
 ```
 
-The tests locate DSH through the `dsh` command. Set `DSH_NATIVE_ANCHOR` to the path of DSH's `package.json` to use another installation. The tests start real processes in temporary directories and never call a model.
+Tests locate DSH through `dsh` on `PATH`. Set `DSH_PACKAGE_ROOT` (path to `@deepseek-ai/dsh`) or `DSH_NATIVE_ANCHOR` (path to its `package.json`) to point at another installation, and set `CODEX_CHECKOUT` to a local Codex checkout to run upstream prompt/grammar parity checks. Tests spawn real local processes in temporary directories and make no LLM calls.
 
 ## Trying a local build
 
-A separate DSH home should be used so that local settings, sessions and `AGENTS.md` files do not affect the result:
+Use a separate DSH home so your personal settings, sessions, and `AGENTS.md` files stay isolated.
+
+POSIX shell:
 
 ```sh
 export DSH_HOME=~/.dsh-dev DSH_AGENTS_HOME=~/.dsh-dev/agents
@@ -33,30 +35,40 @@ dsh plugin --profile dev add link:$PWD
 dsh --profile dev --port 13181
 ```
 
-Sign in to a model provider in the web UI, then run `pnpm build` and restart DSH after each change.
+PowerShell (Windows):
+
+```powershell
+$env:DSH_HOME = "$HOME\.dsh-dev"
+$env:DSH_AGENTS_HOME = "$HOME\.dsh-dev\agents"
+dsh --profile dev --from-default-profile web --dump-config | Out-Null
+dsh plugin --profile dev add "link:$PWD"
+dsh --profile dev --port 13181
+```
+
+Sign in to a model provider in the Web UI. Run `pnpm build` and restart DSH after each edit.
 
 ## Evaluation
 
-[eval/README.md](eval/README.md) describes the benchmark suites and the procedure for running them. When a change could affect the agent's behavior, at least the tasks it touches should be run on both presets.
+See [eval/README.md](eval/README.md) for the benchmark suites and runner commands. When a change affects agent behavior, run the relevant tasks across the presets it touches.
 
-## Codex prompts
+## Updating Codex prompts
 
-The files in `prompts/codex/` are generated from a Codex checkout. To update them, check out the desired Codex commit and run:
+The files in `prompts/codex/` come from a pinned Codex checkout. To refresh them, check out the target Codex commit and run:
 
 ```sh
 node scripts/extract-codex-prompts.ts /path/to/codex
 ```
 
-Then update the commit in `NOTICE` and in [docs/differences.md](docs/differences.md).
+Update the commit hash in [NOTICE](NOTICE), [docs/differences.md](docs/differences.md), [docs/differences.zh-Hans.md](docs/differences.zh-Hans.md), and the model catalog tables in [README.md](README.md) and [README.zh-Hans.md](README.zh-Hans.md).
 
 ## Style
 
-Write TypeScript that Node can run with type stripping, so no enums or namespaces. Add a short comment wherever the reason for the code is not obvious. Keep commits focused, and write the subject line in the imperative ("Add …", "Fix …").
+Write TypeScript compatible with Node's type stripping (avoid enums, namespaces, and constructor parameter properties). Add a short comment where intent is non-obvious. Keep commits focused with imperative subject lines ("Add ...", "Fix ...").
 
 ## Releases
 
-1. Move the `Unreleased` entries in `CHANGELOG.md` under a new version heading.
-2. Bump `version` in `package.json`.
-3. Commit, then tag `vX.Y.Z` and push the tag.
+1. Add a version heading in `CHANGELOG.md`.
+2. Update `version` in `package.json`.
+3. Commit, tag `vX.Y.Z`, and push the tag.
 
-The release workflow tests the tag, packages the tarball with a build-provenance attestation, stages it on npm with provenance, and creates the GitHub release with the tarball and generated notes. Tags with a hyphen, such as `v0.2.0-rc.1`, are marked as prereleases. npm packages are staged rather than published immediately; promote the staged version on npmjs.com or with `npm stage approve`.
+The release workflow runs CI checks on Linux and Windows, packs the tarball with a build-provenance attestation, stages the package on npm with provenance, and creates the GitHub release with the tarball and notes. Hyphenated tags such as `v0.4.0-rc.1` are marked as prereleases. After staging completes, promote the version on npmjs.com or with `npm stage approve`.

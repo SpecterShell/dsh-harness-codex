@@ -2,52 +2,53 @@
 
 [English](differences.md)
 
-本预设跟随 [OpenAI Codex](https://github.com/openai/codex) 的 [fc20a543](https://github.com/openai/codex/tree/fc20a54317edd6c76c6c40687d05274c69691051) 提交。它运行在 DeepSeek Harness 之内，使用 DSH 的 Agent 循环、沙箱和审批机制，因此有些行为与 Codex 不同。下面逐项说明原因。
+本预设包跟随 [OpenAI Codex](https://github.com/openai/codex) 的 [fc20a543](https://github.com/openai/codex/tree/fc20a54317edd6c76c6c40687d05274c69691051) 提交。由于运行在 DeepSeek Harness 内部并复用 DSH 的 Agent 循环、沙箱和审批界面，部分细节存在刻意差异。
 
 ## exec_command 与 write_stdin
 
-- 没有 `shell` 和 `login` 选项，因为 DSH 的 `ctx.shell` 服务统一负责选择 Shell（Windows 上为 PowerShell，POSIX 上为 bash）和启动参数，管道路径不暴露单次调用的 shell/login 覆盖。
-- `prefix_rule` 和 `with_additional_permissions` 同样没有，因为 DSH 的审批没有对应的机制。
-- `require_escalated` 在审批通过后以 DSH 的 `danger-full-access` 模式运行这一条命令。这是 DSH 中最接近 Codex 无沙箱执行的一种模式。
-- 没有 TTY 时，stderr 排在 stdout 之后输出，不与它交错，因为 DSH 分别返回这两个流。
-- token 数按字节数除以 4 向上取整，与 Codex 的算法一致。DSH 的 token 计量只统计完整消息。
-- 会话归属于启动它的 Agent。插件的一份副本服务所有使用该预设的 Agent，因此别的 Agent 用不了这个会话标识符。
-- 在非 TTY 会话上，`write_stdin` 把单独的 Ctrl-C（`\u0003`）映射为终止进程。Codex 发送的是 SIGINT，DSH 的 Shell 服务只提供终止操作，信号因此不同。
+- 不暴露 `shell` 和 `login` 参数，因为 DSH 的 `ctx.shell` 统一负责选择 Shell（Windows 用 PowerShell，POSIX 用 bash）和启动参数。
+- Windows 下 `tty: true` 会话走 `node-pty`/ConPTY，非 TTY 调用走标准管道，首次 `yield_time_ms` 下限为 10,000 ms（与 Codex 一致）。
+- 不提供 `prefix_rule` 和 `with_additional_permissions`，因为 DSH 审批流没有对应选项。
+- `require_escalated` 经用户批准后以 DSH 的 `danger-full-access` 模式运行单条命令，这是 DSH 中最接近无沙箱执行的模式。
+- 非 TTY 会话中 stderr 排在 stdout 之后，因为 DSH 分别返回两个输出流。
+- 输出 token 按 `ceil(bytes / 4)` 估算，与 Codex 一致，因为 DSH 计量器只统计整条消息。
+- 会话归属启动它的 Agent，同一预设下的其他 Agent 无法访问。
+- 在非 TTY 会话上通过 `write_stdin` 发送单独的 Ctrl-C（`\u0003`）会调用 DSH Shell 服务的终止接口，Codex 则发送 `SIGINT`。
 
 ## apply_patch
 
-默认情况下 `apply_patch` 是带 `input` 字段的 JSON 函数。Codex 给 GPT 模型的是带语法约束的 free-form 工具。Codex 的形式可以按服务方和模型分别启用，见 [freeform.zh-Hans.md](freeform.zh-Hans.md)。
+`apply_patch` 默认采用带 `input` 字段的 JSON 函数形式，可按服务商或模型开启 Codex 的 Lark 语法自由格式，见 [freeform.zh-Hans.md](freeform.zh-Hans.md)。
 
-工具本身是本包对 Codex 解析器和文本更新器的移植，所以改动文件的结果与 Codex 相同：BOM 和每一行的行尾都会保留，模糊匹配命中的上下文行沿用文件里的原写法，空补丁会被拒绝，`*** End of File` 的插入落在最后一行之后。剩下的三处差异都在调用的呈现方式上：
+本包直接移植了 Codex 的补丁解析器和文本更新器，文件修改结果与 Codex 保持一致：保留 UTF-8 BOM 和逐行行尾，模糊匹配保留源文件拼写，拒绝空补丁，`*** End of File` 插入在真正末行之后。三处呈现差异如下：
 
-- 工具返回 DSH 的结构化提交结果，模型看到的文本由这个结果渲染而来。成功时输出 Codex 的 `Success. Updated the following files:` 块，按 `A`、`M`、`D` 列出行，但路径是解析后的路径，不是补丁里写的路径。中止时输出操作报告（已完成、失败、未执行），Codex 则在失败处停止并返回错误文本。
-- DSH Web 界面会在文件变更差异卡片中展示已应用的改动（通过 free-form 桥接时会附加对应标签），缺少 diff 元数据时回退显示渲染后的结果文本；Codex 则在自己的终端界面里绘制补丁 diff。
-- 沙箱拒绝和审批拒绝使用 DSH 的文本。沙箱拒绝会以 `Patch rejected before any change (N problems): ...` 开头，后面是文件系统自己的消息；审批被拒时显示 `the user rejected writing this patch without the sandbox`。
+- 返回 DSH 结构化提交对象并据此渲染文本：成功时打印 Codex 格式的 `Success. Updated the following files:` 块与 `A`/`M`/`D` 行（路径为解析后的路径）；部分失败时按序打印已完成、失败和未执行三段。
+- DSH Web 界面将已应用的编辑渲染为差异卡片（走 free-form 桥接时附带标签），缺少 diff 元数据时回退显示纯文本结果。
+- 沙箱和审批拒绝沿用 DSH 提示文案（文件系统拒绝以 `Patch rejected before any change (N problems): ...` 开头，用户拒绝提权时返回 `the user rejected writing this patch without the sandbox`）。
 
 ## update_plan 与 view_image
 
-- `update_plan` 接受多个标记为 `in_progress` 的步骤。Codex 的工具说明要求只留一个，但它的处理函数接受更多，本适配器以处理函数为准。
-- `view_image` 只接受 `path`。Codex 对某些模型会附加 `detail` 和 `environment_id`，DSH 没有对应机制。
+- `update_plan` 允许多个步骤同时处于 `in_progress`，与 Codex 运行时处理逻辑一致。
+- `view_image` 只接受 `path`，DSH 没有对应 Codex 可选参数 `detail` 和 `environment_id` 的机制。
 
 ## 提示词
 
-四个预设挂载同一个 persona 行，选择系统提示词的方式相同。GPT 模型使用 Codex 模型目录中为该模型准备的那份提示词。无法识别的 GPT 系列模型使用 Codex 的兜底提示词。其他模型一律使用 [prompts/original.md](../prompts/original.md)，因为 Codex 的提示词描述的是 Codex 自身。
+四个预设共用同一套系统提示词的选择规则：目录内的 GPT 模型拿对应的 Codex 提示词，目录外的 OpenAI 系列模型拿 Codex 兜底提示词，其他模型使用 [prompts/original.md](../prompts/original.md)。
 
-persona 默认是完整提示词，会替换所有继承的提示词段落。Codex PTC 把它设为 `complete: false`，让 persona 之外的行提供的 PTC 传输说明和工具 SDK 排在 Codex 提示词之后。
+`persona` 默认设置 `complete: true` 替换继承的提示词段落，并在 `codex`、`codex-strict` 和 `codex-ptc` 中剥离 DSH 自开发运行时上下文（`harness:source` 与 `app:web-surface`）。`codex-ptc` 设 `complete: false` 让 PTC 传输说明和工具 SDK 排在 Codex 提示词之后；`codex-creator` 设 `suppressHarnessContext: false` 以保留 DSH 插件开发上下文。
 
-Codex 的提示词会提到本预设没有提供的 Codex 功能，例如托管的网页搜索。
+上游 Codex 提示词偶尔会提到托管网页搜索等 Codex 专有功能，DSH 中并无对应内置实现。
 
 ## Codex PTC
 
-`codex-ptc` 预设通过 `run_code` 暴露同一套 Codex 工具：`run_code` 是模型唯一直接调用的工具，预设里的其他工具都在程序内调用。传输层会拒绝其他直接工具调用，因此 free-form 补丁桥保持关闭；这里没有可以直接替换成语法工具的直接 `apply_patch` 调用。
+`codex-ptc` 将所有 Codex 工具与委派工具收口在 `run_code` 内。由于 PTC 传输层只接受直接调用 `run_code`，`freeform-patch` 保持关闭。
 
 ## 指令与上下文
 
-- DSH 保留两个用户级指令根目录，即 `~/.dsh/AGENTS.md` 和共享的 agents 主目录。Codex 只读一个 Codex 主目录，并优先读 `AGENTS.override.md`。
-- Codex 把用户文档和项目文档合并成一个 `# AGENTS.md instructions` 块。本预设里它们以各自独立的 system-reminder 消息送达，项目消息以 `--- project-doc ---` 开头。
-- 项目文档无论项目是否受信任都会加载，每一步都重新读取。Codex 会跳过不受信任的项目，只在环境选择变化时重新读取项目文档。
-- 项目文档的预算是 32 KiB，与 Codex 相同。DSH 还对用户级文件额外套用 32 KiB 的限制；Codex 对用户指令不设预算。
-- 如果预算正好切在多字节字符中间，本预设会退到这个字符之前。Codex 直接按字节截断，可能显示替换字符。
-- 压缩遵循 Codex 的本地规则：模型先收到一段摘要，然后按时间顺序收到能放进 20,000 token 的最新原始用户消息。工具结果和其他步骤会被丢弃，旧摘要会被替换，不会作为用户消息保留。DSH 开头的 system 和 developer 消息原位保留，不会按会话配置重建。
-- 上下文达到模型窗口的 90% 时，自动压缩会在该步开始前执行。Codex 还能在单独的轮次结束阈值处压缩，或者放到后台压缩，本预设把这些都留到步骤边界处理。触发本轮的那条提示词尚未出现在会话界面上，因此会排在摘要之后送达，不会被算作保留下来的用户消息。压缩无法缩小上下文时，自动压缩会跳过；手动压缩则总会执行。
-- profile 提供的工具按每个预设的 surface 规则处理。Codex strict mode 隐藏所有宿主工具，只放行 `allow` 中列出的名字；Codex mode、Creator 和 PTC 只拒绝与 Codex 工具重复的内置工具，之后安装的插件提供的工具仍然可用。见 [configuration.zh-Hans.md](configuration.zh-Hans.md)。
+- DSH 读取两个用户级指令根目录（`~/.dsh/AGENTS.md` 与共享 agents 目录），Codex 只读单一主目录并在那里优先查 `AGENTS.override.md`。
+- 用户级与项目级指令作为两条独立的 system-reminder 消息注入，项目级消息以 `--- project-doc ---` 开头；Codex 会把它们合并进同一个 `# AGENTS.md instructions` 块。
+- 项目指令不受工作区信任状态限制，且每一步开始前都会重新读取；Codex 会跳过未信任项目，仅在环境选择变化时重载。
+- 两者对项目指令的默认上限均为 32 KiB（本预设可在设置中调整），DSH 还对用户级文件单独套用 32 KiB 限制。
+- 字节预算落在多字节 UTF-8 字符中间时，本预设会整齐退回该字符之前，避免出现替换符。
+- 本地压缩保留 20,000 token 内最新的原始用户消息并附一条摘要，替换旧摘要，同时原位保留开头的 system 与 developer 消息。
+- 自动压缩在上下文达到 90% 的步骤边界触发，本轮用户输入排在摘要之后；无法缩小上下文的自动压缩会直接跳过，手动 `/compact` 始终执行。
+- 工具面过滤遵循各预设配置：`codex-strict` 隐藏 `allow` 之外的全部可受限宿主工具，`codex`、`codex-creator` 和 `codex-ptc` 仅隐藏与 Codex 重复的内置工具。见 [configuration.zh-Hans.md](configuration.zh-Hans.md)。

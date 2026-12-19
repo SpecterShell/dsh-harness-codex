@@ -2,29 +2,29 @@
 
 [English](tools.md)
 
-预设提供五个 Codex 工具。工具的名称、参数和输出文本沿用 Codex，为 Codex 训练过的模型可以直接使用。Codex PTC 在 `run_code` 里调用它们，Creator 还会额外提供自己的工具。
+本预设包暴露五个 Codex 工具，名称、参数与输出约定沿用 Codex，并针对 DSH 的运行时与审批系统做了适配，面向 Codex 训练过的模型可以直接调用。Codex PTC 在 `run_code` 内访问它们，Codex Creator 还会附带 DSH 插件开发工具。
 
 ## exec_command
 
-在新进程中运行一条 Shell 命令并返回输出。命令在等待结束时仍在运行的，返回会话标识符而不返回退出码，会话继续在后台运行。
+在新进程中执行 Shell 命令并返回输出。等待窗口结束时命令仍在运行的，返回会话 ID，进程继续在后台运行。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `cmd` | string | 必填 | 要执行的 Shell 命令。 |
 | `workdir` | string | 当前工作目录 | 命令的工作目录。 |
-| `tty` | boolean | `false` | 为 `true` 时分配 PTY；省略或为 `false` 时使用普通管道。 |
-| `yield_time_ms` | number | 10000 | 返回输出前的等待时间。POSIX 上有效范围是 250–30000 毫秒，Windows 上是 10000–30000 毫秒。 |
-| `max_output_tokens` | number | 10000 | 输出的 token 预算。更大的请求会被截断。 |
-| `sandbox_permissions` | string | `use_default` | 设为 `require_escalated` 时，经用户批准后在沙箱外重试该命令。仅在部署启用了命令沙箱时存在。 |
-| `justification` | string | — | 面向用户的一句话说明，配合 `require_escalated` 必填。 |
+| `tty` | boolean | `false` | 设为 `true` 时分配 PTY（Windows 上走 `node-pty`/ConPTY）；省略或为 `false` 时使用标准管道。 |
+| `yield_time_ms` | number | 10000 | 返回前的等待时间。POSIX 限制在 250 到 30000 ms，Windows 限制在 10000 到 30000 ms。 |
+| `max_output_tokens` | number | 10000 | 输出 token 预算，超出的数值会被封顶。 |
+| `sandbox_permissions` | string | `use_default` | 设为 `require_escalated` 时，经用户批准后在沙箱外重试。仅在部署启用了命令沙箱时出现。 |
+| `justification` | string | 无 | 面向用户的一句话说明，配合 `require_escalated` 必填。 |
 
-每次调用都启动一个新进程：`cd`、导出的变量和 Shell 函数不会带入下一次调用。输出按增量收集，同一会话的多次回复不会重复也不会丢失内容。每个进程的输出上限是 1 MiB，每次回复按 token 预算以 Codex 的格式截断，保留开头和结尾。
+每次调用都启动独立进程：`cd`、环境变量导出和 Shell 函数不会带到下一次调用。输出按增量收集，同一会话的多次回复不会重复或丢字节，单进程上限 1 MiB。每次回复按 token 预算采用 Codex 的首尾截断格式。
 
 ### 示例
 
 #### 快速命令
 
-在等待时间内结束的命令返回退出码和输出。
+在等待窗口内结束的命令直接返回退出码和输出。
 
 输入
 
@@ -46,7 +46,7 @@ Output:
 
 #### 命令仍在运行
 
-超过等待时间仍在运行的命令返回会话标识符，会话在后台继续。
+超过等待窗口仍在运行的命令返回会话 ID，继续在后台运行。
 
 输入
 
@@ -67,33 +67,33 @@ Output:
 tick 1
 ```
 
-命令结束后，回复带有 `Process exited with code N`，不再有会话标识符。
+进程退出后，下一次轮询返回 `Process exited with code N`，不再附带会话 ID。
 
 ### 特殊情况
 
-- 两次调用各自独立，一次调用里的 `cd` 或导出变量对另一次不可见。
-- 第一次等待期间取消调用会终止进程。取消 `write_stdin` 的轮询则让进程继续运行。
+- 每次调用进程隔离，`cd` 和导出变量不会泄漏到后续调用。
+- 取消首次 `exec_command` 等待会终止进程；取消 `write_stdin` 轮询则会保留后台进程继续运行。
 
 ## write_stdin
 
-轮询运行中的会话获取新输出，或向以 `tty: true` 启动的会话发送输入。
+轮询运行中的会话以读取新输出，或向 `tty: true` 启动的会话发送输入。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `session_id` | number | 必填 | 运行中的 `exec_command` 回复里的标识符。 |
-| `chars` | string | 空 | 写入会话的字节。为空时只轮询不写入。 |
-| `yield_time_ms` | number | 250 | 返回前的等待时间。写入时上限为 30000 毫秒；空轮询限制在 5000–300000 毫秒。 |
-| `max_output_tokens` | number | 10000 | 输出的 token 预算。 |
+| `session_id` | number | 必填 | 运行中的 `exec_command` 返回的会话 ID。 |
+| `chars` | string | 空 | 要写入会话的字节，传空字符串表示仅轮询。 |
+| `yield_time_ms` | number | 250 | 返回前的等待时间。写入上限 30000 ms；空轮询限制在 5000 到 300000 ms。 |
+| `max_output_tokens` | number | 10000 | 输出 token 预算。 |
 
-会话属于启动它的 Agent，会话标识符不能在其他 Agent 中使用。非 TTY 会话的 stdin 是关闭的：写入普通文本会失败，单独发送控制字符 `Ctrl-C` 会结束进程。已结束的会话保留最终输出供最后一次轮询，之后被移除。一个 Agent 最多持有 64 个会话；超过上限时最旧的会话被终止，Agent 结束或预设卸载时，它留下的所有会话都会被终止。
+会话归属于启动它的 Agent，其他 Agent 无法访问。非 TTY 会话关闭 stdin：写入普通文本会返回 `stdin is closed`，单独发送 `Ctrl-C`（`\u0003`）则会终止进程。已结束的会话保留最后一批输出供最后一次轮询，之后回收。单个 Agent 最多同时持有 64 个会话，超限时终止最早的会话；Agent 销毁或预设卸载时会清理所有残留会话。
 
-回复的格式与 `exec_command` 相同，输出部分是该会话自上次回复以来产生的内容。
+回复格式与 `exec_command` 相同，仅包含自上次回复后产生的新输出。
 
 ### 示例
 
 #### 轮询直到退出
 
-以上一个示例的会话为例，用空的 `chars` 轮询会返回剩余的输出，然后是退出码。
+用空 `chars` 轮询上面的会话，拿到剩余输出和退出码。
 
 输入
 
@@ -118,7 +118,7 @@ tick 3
 
 #### 向 TTY 会话写入
 
-以 `tty: true` 启动的会话接受输入。非 TTY 会话会拒绝普通输入，报 `stdin is closed`。
+以 `tty: true` 启动的会话可以接收输入。
 
 输入
 
@@ -142,12 +142,12 @@ codex hello codex
 
 ### 特殊情况
 
-- 属于其他 Agent 的会话标识符会被拒绝，进程已被回收的标识符同样被拒绝。
-- `chars` 整体为 `Ctrl-C` 时会结束非 TTY 会话，而不是报错。
+- 不属于当前 Agent 或已被回收的会话 ID 会被拒绝。
+- `chars` 整个值仅为 `Ctrl-C`（`\u0003`）时，直接终止非 TTY 会话。
 
 ## apply_patch
 
-用 Codex 补丁创建、更新、移动和删除 UTF-8 文本文件：
+用 Codex 补丁格式创建、修改、移动和删除 UTF-8 文本文件：
 
 ```text
 *** Begin Patch
@@ -161,10 +161,10 @@ codex hello codex
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `input` | string | 必填 | 补丁文本。 |
-| `sandbox_permissions` | string | `use_default` | 设为 `require_escalated` 时，经用户批准后在沙箱外重试该补丁。仅在部署启用了文件写入沙箱时存在。 |
-| `justification` | string | — | 面向用户的一句话说明，配合 `require_escalated` 必填。 |
+| `sandbox_permissions` | string | `use_default` | 设为 `require_escalated` 时，经用户批准后在沙箱外重试。仅在部署启用了文件写入沙箱时出现。 |
+| `justification` | string | 无 | 面向用户的一句话说明，配合 `require_escalated` 必填。 |
 
-语法支持 `*** Add File`、`*** Update File`、`*** Delete File` 和 `*** Move to:`。整个补丁先校验再写入，校验失败的补丁不会改动任何文件。开始写入后，操作按顺序执行，遇到第一个失败就停止；失败不会回滚，报告里会列出已经改动的内容：
+支持 `*** Add File`、`*** Update File`、`*** Delete File` 和 `*** Move to:`。整份补丁先做完校验再开始落盘，校验不通过时不会改动任何文件。进入写入阶段后按顺序执行，遇到第一个失败即停止且不回滚，并在报告中列出已完成的操作：
 
 ```text
 Success. Updated the following files:
@@ -172,20 +172,20 @@ A src/util.ts
 M src/app.ts
 ```
 
-部分失败时，报告先列出已完成的操作，再列出失败的操作及其在补丁中的行号，最后是未执行的操作。
+部分失败时，报告依次列出已完成操作、失败操作及补丁行号，以及未执行的操作。
 
-实现是本包自己的移植，取自 Codex 的补丁解析器和文本更新器，接在 DSH 的文件系统服务和沙箱上。行为遵循 Codex 的规则：保留 UTF-8 BOM，源文件的每一行各自保留原来的行尾（CRLF、LF 或单独的 CR），替换或新增的行取文件的第一个行尾，经模糊匹配命中的上下文行沿用文件里的原写法，空补丁会被拒绝，标有 `*** End of File` 的插入落在文件真正的最后一行之后。JSON 的 `input` 字段、权限检查和结构化结果沿用 DSH。启用 free-form 桥接后，GPT 模型会以 Codex 的语法工具形式收到这个工具，详见 [freeform.zh-Hans.md](freeform.zh-Hans.md)。
+本包自带 Codex 补丁解析器与文本更新器的 TypeScript 移植，底层对接 DSH 文件系统服务与沙箱：保留 UTF-8 BOM，源文件各行保持原有行尾（CRLF、LF 或单独 CR），新增或替换行沿用文件首个行尾，模糊匹配命中的上下文保留文件原写法，拒绝空补丁，`*** End of File` 插入在文件真正的末尾行之后。开启 free-form 桥接后，匹配的 GPT 路由会收到 Codex 的 Lark 语法工具形式，详见 [freeform.zh-Hans.md](freeform.zh-Hans.md)。
 
 ## update_plan
 
-替换会话的计划，显示在待办面板中。
+替换会话在待办面板中展示的计划。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `plan` | array | 必填 | 步骤列表。每项包含 `step` 文本和 `status`，取值为 `pending`、`in_progress` 或 `completed`。 |
-| `explanation` | string | — | 可选，对本次计划更新的说明。 |
+| `plan` | array | 必填 | 有序步骤列表，每项含 `step` 文本和 `status`（`pending`、`in_progress` 或 `completed`）。 |
+| `explanation` | string | 无 | 可选的计划变更说明。 |
 
-回复是 `Plan updated`。计划存储在 DSH 的待办投影中，所以会显示在待办面板里，也会随会话重放保留。
+返回 `Plan updated`。计划写入 DSH 待办投影，因此在待办面板中可见，也会随会话重放保留。
 
 ### 示例
 
@@ -211,17 +211,17 @@ Plan updated
 
 ### 特殊情况
 
-- 允许同时有多个步骤处于 `in_progress`，与 Codex 的处理一致。
+- 允许多个步骤同时处于 `in_progress`，与 Codex 的运行时处理一致。
 
 ## view_image
 
-读取本地图片文件并附加到对话中，让模型查看。
+读取本地图片文件并附加到对话中，供支持视觉的模型查看。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `path` | string | 必填 | 图片文件的本地路径。 |
 
-支持 PNG、JPEG、WebP 和 GIF，受部署的大小和像素限制约束。不支持图片输入的模型会被拒绝。图片被缩放时，回复会给出缩放系数，便于把坐标换算回原图。回复以附件形式携带图片，并附一段文本：
+支持 PNG、JPEG、WebP 和 GIF，受部署的大小与像素上限约束；不支持图片输入的模型会被拒绝。图片发生缩放时，回复会附带缩放比例，方便换算原图坐标。工具将图片作为附件返回，并附带如下文本：
 
 ```text
 <path>/tmp/diagram.png</path>
@@ -253,8 +253,6 @@ image/png image, 96x96 px, 356 bytes
 </content>
 ```
 
-模型会随回复收到这张图片附件。
-
 ### 特殊情况
 
-- 文件不存在、内容不是图片，或图片超出部署限制时，会以相应原因拒绝。
+- 文件缺失、非图片内容或超出部署限制时，会返回具体拒绝原因。
