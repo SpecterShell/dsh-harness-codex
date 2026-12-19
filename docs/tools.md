@@ -13,7 +13,7 @@ Runs a shell command in a new process and returns its output. A command that is 
 | `cmd` | string | required | Shell command to execute. |
 | `workdir` | string | turn's working directory | Working directory for the command. |
 | `tty` | boolean | `false` | `true` allocates a PTY. Omitted or `false` uses plain pipes. |
-| `yield_time_ms` | number | 10000 | Wait before yielding output. Effective range is 250–30000 ms. |
+| `yield_time_ms` | number | 10000 | Wait before yielding output. Effective range is 250–30000 ms on POSIX and 10000–30000 ms on Windows. |
 | `max_output_tokens` | number | 10000 | Output token budget. Larger requests are capped. |
 | `sandbox_permissions` | string | `use_default` | `require_escalated` retries the command outside the sandbox, after user approval. Only present when the deployment confines commands. |
 | `justification` | string | — | One sentence for the user, required with `require_escalated`. |

@@ -12,14 +12,13 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { native, mount, temporary } from './fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, temporary } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
 import { readProjectInstructions } from '../src/instructions.ts'
 
 const { Context } = await native('cordis')
 const { LocalFileSystem } = await native('dsh-fs-local')
 const { SystemPrompt } = await native('dsh-system-prompt')
-const { SessionStore } = await native('dsh-session')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { AgentRegistry } = await native('dsh-agent')
 const { WorkingDirectoryService } = await native('dsh-working-directory')
@@ -95,7 +94,7 @@ async function harness(t: TestContext) {
   const host = new Context()
   t.after(() => host.fiber.dispose())
   await mount(host, SystemPrompt, { includeHarnessIdentity: false })
-  await mount(host, SessionStore)
+  await mountSessions(host)
   await mount(host, SessionProjectionRegistry)
   await mount(host, AgentRegistry)
   await mount(host, LocalFileSystem, { cwd: nested })
@@ -108,7 +107,7 @@ async function harness(t: TestContext) {
   })
   await mount(host, projectInstructions, { maxBytes: 32768 })
 
-  const session = host.sessions.create('project-instructions-agent', { meta: { cwd: nested } })
+  const session = await createSession(host, 'project-instructions-agent', { meta: { cwd: nested } })
   const agent: HostValue = {
     id: session.id,
     session,
@@ -282,4 +281,23 @@ await test('project docs join the user-level instructions in one step', { timeou
   assert.equal(removed.length, 1)
   assert.match(messageText(removed[0]!), /no longer apply/)
   assert.deepEqual(await step(6), [], 'the removal notice is not repeated')
+})
+
+await test('unknown file size truncates via readByteRange instead of dropping on FS_TOO_LARGE', async t => {
+  const root = await temporary(t)
+  const realFs = await filesystem(t, root)
+  await mkdir(join(root, '.git'))
+  await writeFile(join(root, 'AGENTS.md'), '0123456789abcdef', 'utf8')
+  const unknownSizeFs = {
+    ...realFs,
+    resolve: realFs.resolve.bind(realFs),
+    readByteRange: realFs.readByteRange.bind(realFs),
+    readBytes: async () => { throw new Error('FS_TOO_LARGE') },
+    stat: async (target: any, signal?: AbortSignal) => {
+      const info = await realFs.stat(target, signal)
+      return info === undefined ? undefined : { ...info, size: undefined }
+    },
+  }
+  const result = await readProjectInstructions({ cwd: root, fs: unknownSizeFs, maxBytes: 8 })
+  assert.deepEqual(result.files.map((file) => file.content), ['01234567'])
 })

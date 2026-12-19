@@ -12,15 +12,14 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { native, mount, temporary } from './fixtures/native-host.ts'
+import { native, mount, mountNativeTools, mountSessions, createSession, temporary } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
 import * as planPlugin from '../src/plan.ts'
 import * as imagePlugin from '../src/image.ts'
 
 const { Context } = await native('cordis')
 const { SystemPrompt } = await native('dsh-system-prompt')
-const { ToolsService, validateJsonSchemaValue } = await native('dsh-tools')
-const { SessionStore } = await native('dsh-session')
+const { validateJsonSchemaValue } = await native('dsh-tools')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { LocalFileSystem } = await native('dsh-fs-local')
 const { LocalAttachmentStore } = await native('dsh-attachment-local')
@@ -43,8 +42,8 @@ async function mountHost(t: TestContext, { images = false }: { images?: boolean 
   t.after(() => ctx.fiber.dispose())
   await mount(ctx, SessionProjectionRegistry)
   await mount(ctx, SystemPrompt)
-  await mount(ctx, ToolsService)
-  await mount(ctx, SessionStore)
+  await mountNativeTools(ctx)
+  await mountSessions(ctx)
   await mount(ctx, LocalFileSystem, { cwd: root })
   if (images) {
     await mount(ctx, LocalAttachmentStore, { dshHome: join(root, 'dsh-home') })
@@ -76,7 +75,7 @@ async function mountImageRoute(ctx: HostValue) {
 await test('update_plan owns the todo projection and returns Codex output', async t => {
   const { ctx } = await mountHost(t)
   await mount(ctx, planPlugin)
-  const session = ctx.sessions.create('plan-alone')
+  const session = await createSession(ctx, 'plan-alone')
   const tool = ctx.tools.get('update_plan')
   assert.ok(tool)
 
@@ -96,7 +95,7 @@ await test('update_plan owns the todo projection and returns Codex output', asyn
     { content: 'Report results', status: 'pending' },
   ])
 
-  const schema = ctx.tools.schemas().find((candidate: HostValue) => candidate.name === 'update_plan')
+  const schema = ctx.tools.getAll().find((candidate: HostValue) => candidate.name === 'update_plan')
   assert.deepEqual(schema.parameters.required, ['plan'])
   assert.deepEqual(schema.parameters.properties.plan.items.properties.status.enum, [
     'pending',
@@ -110,7 +109,7 @@ await test('update_plan shares todo_write state and accepts parallel steps like 
   await mount(ctx, todoPlugin, { allowParallelInProgress: false })
   await mount(ctx, planPlugin)
   assert.equal(ctx.tools.get('todo_write').name, 'todo_write')
-  const session = ctx.sessions.create('plan-shared')
+  const session = await createSession(ctx, 'plan-shared')
   const tool = ctx.tools.get('update_plan')
 
   const args = {
@@ -140,7 +139,7 @@ await test('view_image returns the native image attachment for a real PNG', { ti
   const { ctx, root } = await mountHost(t, { images: true })
   await mountImageRoute(ctx)
   await mount(ctx, imagePlugin)
-  const session = ctx.sessions.create('image', { meta: { cwd: root } })
+  const session = await createSession(ctx, 'image', { meta: { cwd: root } })
   const path = join(root, 'pixel.png')
   await writeFile(path, PNG)
   const tool = ctx.tools.get('view_image')
@@ -166,7 +165,7 @@ await test('view_image returns the native image attachment for a real PNG', { ti
   const stored = await ctx.attachments.readImage(blocks[1].attachment)
   assert.deepEqual(Buffer.from(stored.data), PNG)
 
-  const schema = ctx.tools.schemas().find((candidate: HostValue) => candidate.name === 'view_image')
+  const schema = ctx.tools.getAll().find((candidate: HostValue) => candidate.name === 'view_image')
   assert.deepEqual(schema.parameters.required, ['path'])
   assert.deepEqual(Object.keys(schema.parameters.properties), ['path'])
 })
@@ -175,7 +174,7 @@ await test('view_image rejects a missing file and non-image bytes', { timeout: 1
   const { ctx, root } = await mountHost(t, { images: true })
   await mountImageRoute(ctx)
   await mount(ctx, imagePlugin)
-  const session = ctx.sessions.create('image-errors', { meta: { cwd: root } })
+  const session = await createSession(ctx, 'image-errors', { meta: { cwd: root } })
   const tool = ctx.tools.get('view_image')
   const exec = execution(ctx, session, 'vision-model')
 

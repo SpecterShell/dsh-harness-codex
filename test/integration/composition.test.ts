@@ -4,15 +4,16 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { native, english, chinese } from '../fixtures/native-host.ts'
+import { native, mountSessions, english, chinese } from '../fixtures/native-host.ts'
 import type { HostValue } from '../fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
 const { Loader } = await native('cordis-plugin-loader')
+const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { SystemPrompt, renderPrompt, renderContextSnapshot } = await native('dsh-system-prompt')
 const { ToolsService, validateJsonSchemaValue } = await native('dsh-tools')
 const { createScope, scopeOf } = await native('dsh-scope')
-const executor = await native('dsh-tool-executor-native')
+const executor = await native('dsh-tool-registry-native')
 
 /** Raw object-rooted schemas are required at the direct registry boundary. */
 function definition(name: string, description: string, value = description) {
@@ -48,6 +49,7 @@ await test(english.tests.composition, { timeout: 15000 }, async t => {
   await loaderFiber.await()
   const loader = host.loader
   loader.enableLogs = false
+  loader.builtins.projections = SessionProjectionRegistry
   loader.builtins.prompt = SystemPrompt
   loader.builtins.tools = ToolsService
   loader.builtins.executor = executor
@@ -64,10 +66,12 @@ await test(english.tests.composition, { timeout: 15000 }, async t => {
     scope.ctx.tools.register(definition('exec_command', messages.fixture.tool, messages.fixture.result))
     scope.ctx.systemPrompt.section({ name: 'codex-proof:persona', order: 0, complete: true, text: messages.fixture.persona })
     assert.equal(scopeOf(scope.ctx), key)
-    assert.deepEqual(scope.ctx.tools.schemas(key).map((tool: HostValue) => tool.name).sort(), ['apply_patch', 'exec_command'])
+    assert.deepEqual(scope.ctx.tools.getAll(key).map((tool: HostValue) => tool.name).sort(), ['apply_patch', 'exec_command'])
     ctx.effect(() => () => scopes.delete(config.id))
   }
   loader.builtins.fixture.inject = ['tools', 'systemPrompt']
+  await mountSessions(host)
+  await loader.create({ name: 'cordis:projections' })
   await loader.create({ name: 'cordis:prompt', config: { includeHarnessIdentity: false, personaPrefix: english.fixture.globalPolicy } })
   await loader.create({ name: 'cordis:tools' })
   await loader.create({ name: 'cordis:executor' })
@@ -79,13 +83,18 @@ await test(english.tests.composition, { timeout: 15000 }, async t => {
   await loader.await()
   const firstKey = scopes.get('codex')
   assert.ok(firstKey)
-  assert.deepEqual(host.tools.schemas(firstKey).map((tool: HostValue) => tool.name).sort(), ['apply_patch', 'exec_command'])
+  assert.deepEqual(host.tools.getAll(firstKey).map((tool: HostValue) => tool.name).sort(), ['apply_patch', 'exec_command'])
   assert.equal(host.tools.get('read', firstKey), undefined)
   const scopedPrompt = await host.systemPrompt.assemble({ scope: firstKey })
   assert.equal(renderPrompt(scopedPrompt), english.fixture.persona)
   assert.equal(renderContextSnapshot(scopedPrompt), renderContextSnapshot(ordinary))
   assert.ok(renderContextSnapshot(scopedPrompt).endsWith(english.fixture.runtime))
-  assert.deepEqual(scopedPrompt, await host.systemPrompt.assemble({ scope: firstKey }))
+  const assemblyData = (assembly: HostValue) => ({
+    sections: assembly.sections,
+    contexts: assembly.contexts,
+    tools: assembly.tools,
+  })
+  assert.deepEqual(assemblyData(scopedPrompt), assemblyData(await host.systemPrompt.assemble({ scope: firstKey })))
   t.diagnostic(JSON.stringify({ locale: 'en', assembly: scopedPrompt }))
   const tool = host.tools.get('exec_command', firstKey)
   const result = await tool.execute()
@@ -95,7 +104,7 @@ await test(english.tests.composition, { timeout: 15000 }, async t => {
   assert.equal(host.tools.get('late_global', firstKey), undefined)
   assert.ok(host.tools.get('late_global'))
   removeLate()
-  assert.deepEqual(await host.systemPrompt.assemble(), ordinary)
+  assert.deepEqual(assemblyData(await host.systemPrompt.assemble()), assemblyData(ordinary))
 
   await loader.update(id, { config: { id: 'codex', locale: 'zh-Hans' } })
   await loader.await()
@@ -109,7 +118,7 @@ await test(english.tests.composition, { timeout: 15000 }, async t => {
   const chineseTool = host.tools.get('exec_command', secondKey)
   assert.equal(await chineseTool.execute(), chinese.fixture.result)
   assert.deepEqual(chineseTool.output.render({}, chinese.fixture.result), [{ type: 'text', text: chinese.fixture.result }])
-  assert.deepEqual(await host.systemPrompt.assemble(), ordinary)
+  assert.deepEqual(assemblyData(await host.systemPrompt.assemble()), assemblyData(ordinary))
 
   // Await the exact Fiber, because Loader.remove starts disposal synchronously.
   const fiber = loader.resolve(id).fiber
@@ -118,6 +127,6 @@ await test(english.tests.composition, { timeout: 15000 }, async t => {
   await loader.await()
   assert.equal(scopes.size, 0)
   assert.equal(host.tools.get('exec_command', secondKey), undefined)
-  assert.deepEqual(host.tools.schemas().map((tool: HostValue) => tool.name).sort(), ['apply_patch', 'read'])
-  assert.deepEqual(await host.systemPrompt.assemble(), ordinary)
+  assert.deepEqual(host.tools.getAll().map((tool: HostValue) => tool.name).sort(), ['apply_patch', 'read'])
+  assert.deepEqual(assemblyData(await host.systemPrompt.assemble()), assemblyData(ordinary))
 })

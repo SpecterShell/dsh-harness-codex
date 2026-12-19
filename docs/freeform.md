@@ -68,7 +68,7 @@ A patch wrapped in JSON by the model despite the grammar is unwrapped before it 
 
 ## Caveats
 
-DSH has no public mechanism for sending a custom tool, so the bridge patches two methods of DSH's internal pi-ai adapter. It has been tested with `@deepseek-ai/dsh-llm-pi-ai` 0.2.2-rc.1 and 0.2.2-rc.3, both with pi-ai 1.5.2. If a later DSH release changes those methods, the bridge logs a warning and leaves `apply_patch` as a JSON function.
+DSH has no public mechanism for sending a custom tool, so the bridge patches two methods of DSH's internal pi-ai adapter. It has been tested with `@deepseek-ai/dsh-llm-pi-ai` 0.2.2-rc.1, 0.2.2-rc.3, and 0.3.0-rc.2. If a later DSH release changes those methods, the bridge logs a warning and leaves `apply_patch` as a JSON function.
 
 The ChatGPT subscription route has been verified by hand. The Azure route has not been tested.
 

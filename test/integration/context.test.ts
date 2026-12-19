@@ -6,11 +6,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { native, mount, english } from '../fixtures/native-host.ts'
+import { native, mountSessions, createSession, english } from '../fixtures/native-host.ts'
 import type { HostValue } from '../fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
-const { SessionStore, Session, SessionId } = await native('dsh-session')
+const { Session } = await native('dsh-session-store')
+const { SessionId, checkSessionLog } = await native('dsh-session')
+const { ArraySessionData } = await native('dsh-session-data')
 const { createUserMessage, createAssistantMessage, createToolResultMessage, ToolCallId } = await native('dsh-llm')
 const { compactCheckpointSource, CompactionId, toolPairingBalancedBefore, toolPairingBalancedAfter } = await native('dsh-compaction')
 
@@ -23,13 +25,19 @@ function user(session: HostValue, text: string) {
 async function setup(t: TestContext) {
   const host = new Context()
   t.after(() => host.fiber.dispose())
-  await mount(host, SessionStore)
+  await mountSessions(host)
   const events: HostValue[] = []
   host.on('session/event', (session: HostValue, event: HostValue) => {
     if (session.id === 'proof') events.push(event)
   })
-  const session = host.sessions.create(SessionId('proof'))
+  const session = await createSession(host, 'proof')
   return { host, session, events }
+}
+
+function replayFromEvents(host: HostValue, id: string, events: HostValue[]) {
+  const sid = SessionId(id)
+  const data = new ArraySessionData(checkSessionLog(sid, undefined, JSON.parse(JSON.stringify(events)), undefined, 'snapshot'), host.sessionData)
+  return Session.fromData(data, { mode: 'restore' })
 }
 
 /** Preserve the existing native checkpoint discriminator instead of text markers. */
@@ -69,9 +77,12 @@ await test(english.tests.replacement, async t => {
   assert.equal(JSON.stringify(originalEvents), originalBytes)
   assert.ok(Object.isFrozen(first.data))
   assert.ok(events.includes(first))
-  const replay = Session.create(SessionId('replay'), JSON.parse(JSON.stringify(events)))
+  const replay = replayFromEvents(host, 'replay', events)
   assert.deepEqual(replay.deriveMessages(), session.deriveMessages())
-  const child = host.sessions.fork(session, undefined, SessionId('fork'))
+  const childData = await session.readonlyView().fork(SessionId('fork'), { at: session.seq - 1 })
+  const child = host.sessions.prepare(childData, { mode: 'create' })
+  host.sessions.enter(child)
+  host.sessions.announce(child)
   assert.deepEqual(child.deriveMessages(), session.deriveMessages())
 })
 
@@ -110,6 +121,6 @@ await test(english.tests.positional, async t => {
     ['selected-original', 'selected-original', 'accepted-after-snapshot'],
     ['selected-original', 'summary', 'accepted-after-snapshot'],
   ])
-  const replay = Session.create(SessionId('multi-replay'), JSON.parse(JSON.stringify(events)))
+  const replay = replayFromEvents(host, 'multi-replay', events)
   assert.deepEqual(replay.deriveMessages(), session.deriveMessages())
 })

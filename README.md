@@ -13,7 +13,7 @@ An agent preset for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-h
 dsh plugin --profile web add @spectershell/dsh-harness-codex
 ```
 
-After restarting DSH, the **Codex mode**, **Codex strict mode**, **Codex PTC** and **Codex Creator** presets are available when a session is started. The package requires DSH 0.2.2-rc.1 or a later 0.2 release and Node.js 24.9 or newer.
+After restarting DSH, the **Codex mode**, **Codex strict mode**, **Codex PTC** and **Codex Creator** presets are available when a session is started. The package requires DSH 0.3.0-rc.1 or a later 0.3 release and Node.js 24.9 or newer.
 
 ## Features
 

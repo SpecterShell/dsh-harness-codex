@@ -33,13 +33,20 @@ export const inject = ['systemPrompt']
 export interface Config {
   /** Make this persona the complete system prompt. Defaults to true. */
   complete?: boolean
+  /** Strip DSH self-development runtime contexts (harness:source, app:web-surface). Defaults to `complete`. */
+  suppressHarnessContext?: boolean
 }
 
 /** Runtime schema for the persona row. */
 export const Config: z<Config> = z.object({
   complete: z.boolean().default(true)
     .description('Replace every inherited prompt section with the selected persona.'),
+  suppressHarnessContext: z.boolean()
+    .description('Strip DSH self-development runtime contexts from assembled requests.'),
 })
+
+/** DSH host self-development runtime contexts that do not exist in reference Codex. */
+const HARNESS_DEV_CONTEXTS = new Set(['harness:source', 'app:web-surface'])
 
 /** The deployment persona slot a preset shadows with its own section. */
 const SECTION = 'deployment:persona-prefix'
@@ -47,7 +54,7 @@ const SECTION = 'deployment:persona-prefix'
 /** Slugs Codex treats as OpenAI models; its unknown-model fallback applies. */
 const OPENAI = /^(?:gpt-|codex-|chatgpt-|o\d)/i
 
-const read = (path: string): string => readFileSync(new URL(`../prompts/${path}`, import.meta.url), 'utf8')
+const read = (path: string): string => readFileSync(new URL(`../prompts/${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
 /**
  * Read the catalog and every distinct prompt once per plugin apply, so prompt
@@ -91,6 +98,7 @@ export function apply(ctx: PersonaContext, config: Config = {}): void {
   // needs because its transport instructions and tool SDK come from rows
   // outside this one.
   const complete = config.complete ?? true
+  const suppressHarnessContext = config.suppressHarnessContext ?? complete
   ctx.effect(() => ctx.systemPrompt.section({
     name: SECTION,
     order: ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
@@ -98,4 +106,11 @@ export function apply(ctx: PersonaContext, config: Config = {}): void {
     ...(complete ? { complete: true } : {}),
     interpolate: false
   }), 'persona.section()')
+  if (suppressHarnessContext) {
+    ctx.on('system-prompt/assemble', async (_assembly: unknown, _context: unknown, next: () => Promise<{ contexts: Array<{ name: string }> }>) => {
+      const result = await next()
+      result.contexts = result.contexts.filter((entry) => !HARNESS_DEV_CONTEXTS.has(entry.name))
+      return result
+    })
+  }
 }

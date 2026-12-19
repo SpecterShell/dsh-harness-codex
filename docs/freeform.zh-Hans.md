@@ -70,7 +70,7 @@ rules:
 
 ## 注意事项
 
-DSH 没有公开的自定义工具发送机制，桥接改动的是 DSH 内部 pi-ai 适配器的两个方法。已在 `@deepseek-ai/dsh-llm-pi-ai` 0.2.2-rc.1 和 0.2.2-rc.3 上测试，两者都搭配 pi-ai 1.5.2。若之后的 DSH 版本改动了这两个方法，桥接会记录一条警告，`apply_patch` 仍按 JSON 函数处理。
+DSH 没有公开的自定义工具发送机制，桥接改动的是 DSH 内部 pi-ai 适配器的两个方法。已在 `@deepseek-ai/dsh-llm-pi-ai` 0.2.2-rc.1、0.2.2-rc.3 和 0.3.0-rc.2 上测试。若之后的 DSH 版本改动了这两个方法，桥接会记录一条警告，`apply_patch` 仍按 JSON 函数处理。
 
 ChatGPT 订阅路由经过人工验证。Azure 路由尚未测试。
 

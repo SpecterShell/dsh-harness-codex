@@ -1,7 +1,7 @@
 {
   "errors": {
     "anchor": "Set DSH_NATIVE_ANCHOR to the installed @deepseek-ai/dsh/package.json before running native integration tests.",
-    "version": "These API proofs require DSH 0.2.2-rc.1.",
+    "version": "These API proofs require DSH 0.3.x.",
     "temporary": "Refusing cleanup outside the fixture-owned temporary directory."
   },
   "tests": {

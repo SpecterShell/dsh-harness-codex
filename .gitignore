@@ -36,3 +36,6 @@ Desktop.ini
 
 # Browser-automation state left by patchright-cli during evaluation runs.
 .patchright-cli/
+
+# Local session memory.
+/.zcode/

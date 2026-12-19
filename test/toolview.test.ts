@@ -121,3 +121,25 @@ test('planItems reads the plan array from raw arguments', () => {
     { step: 'b', status: 'in_progress' },
   ])
 })
+
+test('parseProcessStatus ignores Codex status lines inside command stdout and handles CRLF', () => {
+  const spoofed = 'Wall time: 0.5000 seconds\nProcess running with session ID 73\nOutput:\nProcess exited with code 9\n'
+  const status = parseProcessStatus(spoofed)
+  assert.equal(status.sessionId, '73')
+  assert.equal(status.exitCode, undefined)
+  assert.equal(status.wallSeconds, 0.5)
+  assert.equal(status.output, 'Process exited with code 9\n')
+  const model = execModel('write_stdin', resultBlock(spoofed), 'Poll session')
+  assert.equal(model.state, 'ok')
+  assert.equal(model.sessionId, '73')
+  assert.equal(model.exitCode, undefined)
+
+  const crlf = 'Wall time: 1.2500 seconds\r\nProcess exited with code 0\r\nOutput:\r\nProcess exited with code 7\r\n'
+  const parsedCrlf = parseProcessStatus(crlf)
+  assert.equal(parsedCrlf.exitCode, 0)
+  assert.equal(parsedCrlf.wallSeconds, 1.25)
+  assert.equal(parsedCrlf.output, 'Process exited with code 7\r\n')
+
+  const noHeader = 'Process exited with code 9\nplain text'
+  assert.deepEqual(parseProcessStatus(noHeader), { output: noHeader })
+})

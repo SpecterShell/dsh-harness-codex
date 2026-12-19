@@ -23,7 +23,7 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { native, mount, temporary } from './fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, temporary } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
@@ -32,17 +32,19 @@ const { applyEntryPatches } = await native('cordis-plugin-include')
 const { loadOverlayPatches } = await native('dsh-app-boot')
 const { SystemPrompt, renderPrompt } = await native('dsh-system-prompt')
 const { ToolsService } = await native('dsh-tools')
+const { ToolStep } = await native('dsh-tools/pipeline')
 const { createScope, scopeOf } = await native('dsh-scope')
-const executor = await native('dsh-tool-executor-native')
+const executor = await native('dsh-tool-registry-native')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { AgentRegistry } = await native('dsh-agent')
 const { AgentPresetRegistry } = await native('dsh-agent-preset-registry')
 const AgentPreset = await native('dsh-agent-preset')
-const { SessionStore } = await native('dsh-session')
 const { LocalFileSystem } = await native('dsh-fs-local')
 const { LocalAttachmentStore } = await native('dsh-attachment-local')
 const { WorkingDirectoryService } = await native('dsh-working-directory')
-const { LocalBashExecutor } = await native('dsh-bash-local')
+const shellExecutor = process.platform === 'win32'
+  ? (await native('dsh-pwsh-local')).PwshLocalExecutor
+  : (await native('dsh-bash-local')).LocalBashExecutor
 const { LocalSubprocessRuntime } = await native('dsh-subprocess-local')
 const { CommandRuntime } = await native('dsh-commands')
 const { TokenMeter } = await native('dsh-token-meter')
@@ -68,7 +70,7 @@ const toolSubagent = await native('dsh-tool-subagent')
 const NodePtcRuntime = (await native('dsh-ptc-runtime-node')).default
 const LocalSandboxProvider = (await native('dsh-sandbox-local')).default
 const { SandboxPolicyService } = await native('dsh-sandbox-policy')
-const toolExecutorPtc = await native('dsh-tool-executor-ptc')
+const toolRegistryPtc = await native('dsh-tool-registry-ptc')
 
 const codexExec = await import('../src/exec/index.ts')
 const codexPatch = await import('../src/patch/index.ts')
@@ -92,8 +94,7 @@ const DELEGATION_TOOLS = ['list_agents', 'list_subagent_models', 'send_message',
 /** The Creator preset's additions: read-only Cordis inspection and the skill loader. */
 const CREATOR_TOOLS = [
   ...CODEX_TOOLS,
-  'cordis_inspect_list',
-  'cordis_inspect_query',
+  'cordis_inspect',
   ...SKILL_TOOLS,
 ].sort()
 
@@ -174,7 +175,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
     ['@deepseek-ai/dsh-tool-subagent', 'tool-subagent'],
     ['@deepseek-ai/dsh-workflow-ptc', 'workflow-ptc'],
     ['@deepseek-ai/dsh-tool-workflow', 'tool-workflow'],
-    ['@deepseek-ai/dsh-tool-executor-ptc', 'tool-executor-ptc'],
+    ['@deepseek-ai/dsh-tool-registry-ptc', 'tool-registry-ptc'],
   ])
   const modules = new Map([
     ['agent-preset', AgentPreset],
@@ -201,21 +202,22 @@ await test('the codex presets expose the Codex tools and their own additions to 
     ['tool-subagent', toolSubagent],
     ['workflow-ptc', workflowPtc],
     ['tool-workflow', toolWorkflow],
-    ['tool-executor-ptc', toolExecutorPtc],
+    ['tool-registry-ptc', toolRegistryPtc],
   ])
   for (const [name, module] of modules) loader.builtins[name] = module
+  // Mount SessionProjectionRegistry before SystemPrompt (required since DSH 0.2.2-rc.5).
+  await mount(host, SessionProjectionRegistry)
   await loader.create({ name: 'cordis:prompt', config: { includeHarnessIdentity: false } })
   await loader.create({ name: 'cordis:tools' })
   await loader.create({ name: 'cordis:executor' })
 
-  await mount(host, SessionProjectionRegistry)
   await mount(host, AgentRegistry)
-  await mount(host, SessionStore)
+  await mountSessions(host)
   await mount(host, LocalFileSystem, { cwd: root })
   await mount(host, WorkingDirectoryService, { defaultDirectory: root })
   await mount(host, LocalAttachmentStore, { dshHome: join(root, 'dsh-home') })
   await mount(host, LocalSubprocessRuntime)
-  await mount(host, LocalBashExecutor, { cwd: root })
+  await mount(host, shellExecutor, { cwd: root })
   await mount(host, CommandRuntime)
   await mount(host, TokenMeter)
   // The skill registry backs the skill-filesystem provider and the skill tool.
@@ -241,7 +243,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   await mount(host, subagentFork, { providerName: 'fork' })
   await mount(host, SandboxPolicyService, { mode: 'danger-full-access', workspaceRoot: root })
   await mount(host, LocalSandboxProvider)
-  await mount(host, NodePtcRuntime)
+  await mount(host, NodePtcRuntime, { executionMode: 'per-call' })
   // The real compaction engine needs a provider to exist; no request is made.
   await mount(host, {
     name: 'preset-test-llm',
@@ -254,7 +256,8 @@ await test('the codex presets expose the Codex tools and their own additions to 
   const presets = host.agentPresets
 
   const patchPath = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
-  const rows = applyEntryPatches([], loadOverlayPatches('preset-test', patchPath))
+  const patched = applyEntryPatches([], loadOverlayPatches('preset-test', patchPath))
+  const rows = Array.isArray(patched) ? patched : patched.data
   const presetRow = rows.find((row: HostValue) => row.id === 'preset-codex-inspired')
   assert.ok(presetRow, 'the codex preset row is present')
   const config = { ...presetRow.config, plugins: builtinRows(presetRow.config.plugins, bindings) }
@@ -295,7 +298,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   const removeSkill = host.tools.register(hostTool('skill'))
   t.after(() => removeSkill())
   assert.deepEqual(
-    host.tools.schemas(lease.key).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(lease.key).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'the deny lives in the preset scope, so that scope sees only the preset tools',
   )
@@ -305,7 +308,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
    * the Agent object itself, published through the real AgentRegistry.
    */
   async function createAgent(id: string) {
-    const session = host.sessions.create(id, { meta: { cwd: root } })
+    const session = await createSession(host, id, { meta: { cwd: root } })
     const agent: { id: string; session: HostValue; ctx: HostValue; options: HostValue } = { id: session.id, session, ctx: undefined, options: {} }
     await mount(host, {
       name: id,
@@ -327,7 +330,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   assert.equal(agentScope, agent, 'the Agent object is its own scope key')
 
   assert.deepEqual(
-    host.tools.schemas(agentScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(agentScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'the Agent sees exactly the five Codex tools and the skill loader',
   )
@@ -339,7 +342,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   /** A host tool registered after the Agent exists is still masked dynamically. */
   host.tools.register(hostTool('mcp__demo__search'))
   assert.deepEqual(
-    host.tools.schemas(agentScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(agentScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'a late host tool does not leak into an existing Agent scope',
   )
@@ -349,7 +352,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   const plainScope = scopeOf(plainAgent.ctx)
   const plainTools = ['apply_patch', 'mcp__demo__search', 'skill', 'working_directory'].sort()
   assert.deepEqual(
-    host.tools.schemas(plainScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(plainScope).map((tool: HostValue) => tool.name).sort(),
     plainTools,
     'an Agent bound to another preset keeps the host tools',
   )
@@ -359,13 +362,13 @@ await test('the codex presets expose the Codex tools and their own additions to 
   // parent, with no new `agent/created`.
   await presets.recompose(plainAgent.ctx, 'codex-strict')
   assert.deepEqual(
-    host.tools.schemas(plainScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(plainScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'switching to codex-strict hides the host tools',
   )
   await presets.recompose(plainAgent.ctx, 'plain')
   assert.deepEqual(
-    host.tools.schemas(plainScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(plainScope).map((tool: HostValue) => tool.name).sort(),
     plainTools,
     'switching away from codex-strict restores the host tools',
   )
@@ -384,7 +387,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   await presets.mount(extendedAgent.ctx, 'codex')
   const extendedScope = scopeOf(extendedAgent.ctx)
   assert.deepEqual(
-    host.tools.schemas(extendedScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(extendedScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...DELEGATION_TOOLS, 'mcp__demo__search', 'skill', 'working_directory'].sort(),
     'the extended preset keeps non-conflicting host tools and the delegation group',
   )
@@ -393,7 +396,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   host.tools.register(hostTool('web_search'))
   assert.ok(host.tools.get('web_search', extendedScope), 'a non-conflicting tool registers into an existing Agent scope')
   assert.deepEqual(
-    host.tools.schemas(agentScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(agentScope).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
     'the strict preset is unaffected by the extended one',
   )
@@ -442,7 +445,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   await presets.mount(creatorAgent.ctx, 'codex-creator')
   const creatorScope = scopeOf(creatorAgent.ctx)
   assert.deepEqual(
-    host.tools.schemas(creatorScope).map((tool: HostValue) => tool.name).sort(),
+    host.tools.getAll(creatorScope).map((tool: HostValue) => tool.name).sort(),
     [...CREATOR_TOOLS, ...DELEGATION_TOOLS, 'mcp__demo__search', 'web_search', 'working_directory'].sort(),
     'the Creator Agent sees the Codex tools, Cordis inspection, the skill loader and the host tools',
   )
@@ -460,13 +463,231 @@ await test('the codex presets expose the Codex tools and their own additions to 
   // actually receives. The preset persona replaces every inherited section.
   // The persona row is a complete section, so with no model route the
   // package's original persona is the whole prompt.
-  const originalPersona = await readFile(new URL('../prompts/original.md', import.meta.url), 'utf8')
+  const originalPersona = (await readFile(new URL('../prompts/original.md', import.meta.url), 'utf8')).replaceAll('\r\n', '\n').trim()
+  const assemblyData = (assembly: HostValue) => ({
+    sections: assembly.sections,
+    contexts: assembly.contexts,
+    tools: assembly.tools,
+  })
   const presetPrompt = await host.systemPrompt.assemble({ scope: lease.key })
-  assert.deepEqual(await host.systemPrompt.assemble({ scope: lease.key }), presetPrompt)
+  assert.deepEqual(assemblyData(await host.systemPrompt.assemble({ scope: lease.key })), assemblyData(presetPrompt))
   assert.equal(renderPrompt(presetPrompt), originalPersona, 'the complete persona is the whole prompt')
   t.diagnostic(JSON.stringify({ scope: 'preset', assembly: presetPrompt }))
   const agentPrompt = await host.systemPrompt.assemble({ scope: agentScope, agent })
-  assert.deepEqual(await host.systemPrompt.assemble({ scope: agentScope, agent }), agentPrompt)
+  assert.deepEqual(assemblyData(await host.systemPrompt.assemble({ scope: agentScope, agent })), assemblyData(agentPrompt))
   assert.deepEqual(agentPrompt.tools.map((tool: HostValue) => tool.name).sort(), [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort())
   t.diagnostic(JSON.stringify({ scope: 'agent', assembly: agentPrompt }))
+
+  // PTC preset: verify persona config (`complete: false`, `suppressHarnessContext: true`),
+  // harness context suppression, PTC SDK generation, permitted-tool invocation via `run_code`,
+  // and absence of denied built-ins from the PTC SDK.
+  const ptcRow = rows.find((row: HostValue) => row.id === 'preset-codex-ptc')
+  const ptcPersonaRow = ptcRow.config.plugins.find((plugin: HostValue) => plugin.id === 'persona')
+  assert.equal(ptcPersonaRow.config.complete, false)
+  assert.equal(ptcPersonaRow.config.suppressHarnessContext, true)
+  // Approved capability matrix: PTC omits `tool-skill` from its own preset plugins (unlike strict/extended/creator).
+  assert.equal(
+    ptcRow.config.plugins.some((plugin: HostValue) => plugin.id === 'tool-skill' || plugin.name === '@deepseek-ai/dsh-tool-skill'),
+    false,
+    'codex-ptc must omit preset-owned tool-skill',
+  )
+
+  // Remove the artificial root-level `skill` fixture so the host matches real DSH
+  // deployments where `tool-skill` is preset-owned, and register every overlapping
+  // native built-in tool on root so PTC denial is proven end-to-end.
+  removeSkill()
+  const ptcSurfaceRow = ptcRow.config.plugins.find((plugin: HostValue) => plugin.id === 'surface')
+  const deniedPtcTools: string[] = ptcSurfaceRow.config.deny
+  assert.deepEqual([...deniedPtcTools].sort(), ['bash', 'edit', 'glob', 'grep', 'pwsh', 'read', 'read_image', 'todo_write', 'write'])
+  for (const name of deniedPtcTools) {
+    if (!host.tools.get(name)) {
+      const disposeDenied = host.tools.register(hostTool(name))
+      t.after(() => disposeDenied())
+    }
+  }
+  const excludedPtcTools = [...deniedPtcTools, 'skill']
+
+  const removeHarnessCtx = host.systemPrompt.context({ name: 'harness:source', order: 200, text: 'DSH checkout', interpolate: false })
+  const removeWebCtx = host.systemPrompt.context({ name: 'app:web-surface', order: 210, text: 'DSH web', interpolate: false })
+  t.after(() => { removeHarnessCtx(); removeWebCtx() })
+
+  const ptcAgent = await createAgent('preset-test-ptc')
+  await presets.mount(ptcAgent.ctx, 'codex-ptc')
+  const ptcScope = scopeOf(ptcAgent.ctx)
+  const ptcStep = ToolStep.capture(host.tools, ptcAgent)
+  const ptcAssembly = await host.systemPrompt.assemble({ scope: ptcScope, agent: ptcAgent, toolStep: ptcStep })
+  const ptcContextNames = ptcAssembly.contexts.map((entry: HostValue) => entry.name)
+  assert.ok(!ptcContextNames.includes('harness:source'), 'codex-ptc suppresses harness:source')
+  assert.ok(!ptcContextNames.includes('app:web-surface'), 'codex-ptc suppresses app:web-surface')
+  const ptcPromptText = renderPrompt(ptcAssembly)
+  const toolArgsMapMatch = /interface ToolArgsMap \{([\s\S]*?)\n\}/u.exec(ptcPromptText)
+  assert.ok(toolArgsMapMatch, 'PTC prompt must declare interface ToolArgsMap SDK bindings')
+  const toolArgsMapBody = toolArgsMapMatch[1]!
+  const declaredSdkTools = [...toolArgsMapBody.matchAll(/^ {2}([A-Za-z0-9_]+):/gmu)].map(m => m[1]!).sort()
+  assert.deepEqual(
+    declaredSdkTools,
+    [...CODEX_TOOLS, ...DELEGATION_TOOLS, 'mcp__demo__search', 'web_search', 'working_directory'].sort(),
+    'PTC ToolArgsMap must match the exact approved transport capability matrix (omitting all 9 denied tools and skill)',
+  )
+  for (const excludedTool of excludedPtcTools) {
+    assert.doesNotMatch(toolArgsMapBody, new RegExp(`^\\s+${excludedTool}:`, 'mu'), `PTC ToolArgsMap omits excluded tool ${excludedTool}`)
+  }
+  assert.deepEqual(ptcAssembly.tools.map((tool: HostValue) => tool.name), ['run_code'])
+
+  const runBatch = await host.tools.execute({
+    calls: [{
+      id: 'ptc-proof',
+      name: 'run_code',
+      arguments: {
+        description: 'Verify all permitted Codex tools and full excluded tool absence (including skill) in run_code',
+        code: `
+          const allowed = ${JSON.stringify(CODEX_TOOLS)};
+          const excluded = ${JSON.stringify(excludedPtcTools)};
+          const missingAllowed = allowed.filter(name => typeof tools[name] !== 'function');
+          const presentExcluded = excluded.filter(name => typeof tools[name] !== 'undefined');
+          const plan = await tools.update_plan({ plan: [{ step: 'verify ptc', status: 'in_progress' }] });
+          console.log(JSON.stringify({ missingAllowed, presentExcluded, plan }));
+        `,
+      },
+    }],
+    agent: ptcAgent,
+    signal: new AbortController().signal,
+    toolStep: ptcStep,
+  })
+  const runOutcome = runBatch.results[0]
+  const runText = runOutcome.result.content
+    .filter((block: HostValue) => block.type === 'text')
+    .map((block: HostValue) => block.text)
+    .join('')
+  assert.equal(runOutcome.result.isError, false, `run_code should succeed, got: ${runText}`)
+  const runPayload = JSON.parse(runText)
+  assert.deepEqual(runPayload.missingAllowed, [], 'all permitted Codex tools must be callable in run_code')
+  assert.deepEqual(runPayload.presentExcluded, [], 'all 9 denied tools and skill must be absent in run_code')
+  assert.ok(String(runPayload.plan).includes('Plan updated'), `permitted tool update_plan must execute in run_code: ${runText}`)
+
+  // Existing-profile overlay & minimal patch override behavior:
+  // 1) Loading codex's cordis.patch.yml onto an existing profile preserves existing entries.
+  const existingProfile = [{ id: 'user-existing-tool', name: 'example:user-tool', config: { keep: true } }]
+  const merged = applyEntryPatches(existingProfile, loadOverlayPatches('preset-override-test', patchPath))
+  const mergedRows = Array.isArray(merged) ? merged : merged.data
+  assert.deepEqual(mergedRows[0], existingProfile[0], 'overlay preserves pre-existing profile rows')
+
+  // 2) A minimal user patch targeting one row preserves untouched config fields on other rows and itself.
+  const patchedMinimal = applyEntryPatches(mergedRows, [
+    { id: 'preset-codex-extended', disabled: true },
+    { id: '@spectershell/dsh-harness-codex', config: { surfaceAllow: 'web_search' } },
+  ])
+  const overriddenRows = Array.isArray(patchedMinimal) ? patchedMinimal : patchedMinimal.data
+  const extendedMatches = overriddenRows.filter((row: HostValue) => row.id === 'preset-codex-extended')
+  assert.equal(extendedMatches.length, 1, 'profile patch updates preset in place without duplicating ids')
+  assert.equal(extendedMatches[0].disabled, true, 'minimal override sets disabled on target preset')
+  assert.equal(extendedMatches[0].config.id, 'codex', 'minimal override preserves preset id and plugins')
+  assert.ok(Array.isArray(extendedMatches[0].config.plugins) && extendedMatches[0].config.plugins.length > 0)
+  const hostOverride = overriddenRows.find((row: HostValue) => row.id === '@spectershell/dsh-harness-codex')
+  assert.deepEqual(hostOverride?.config, { surfaceAllow: 'web_search' }, 'minimal override configures host settings row')
+})
+
+await test('surface preserves existing restriction if restrict() throws and warns when deny names run_code', async () => {
+  let activeDeny: readonly string[] | undefined
+  let disposedCount = 0
+  let failNext = false
+  const warnings: string[] = []
+  let onChange: (() => void) | undefined
+  let onSettings: (() => void) | undefined
+  const known = new Set(['read', 'write'])
+  const ctx: HostValue = {
+    logger: { info() {}, warn(msg: string) { warnings.push(msg) } },
+    get() { return undefined },
+    on(event: string, listener: () => void) {
+      if (event === 'tools/change') onChange = listener
+      if (event === 'settings/document-updated') onSettings = listener
+      return () => {}
+    },
+    tools: {
+      names: () => ({ restrictable: known, known }),
+      restrict({ deny }: { deny?: readonly string[] }) {
+        if (failNext) throw new Error('restrict boom')
+        activeDeny = deny
+        return () => { disposedCount += 1 }
+      },
+    },
+  }
+  codexSurface.apply(ctx, {})
+  assert.deepEqual(activeDeny, ['read', 'write'])
+  assert.equal(disposedCount, 0)
+
+  known.add('bash')
+  failNext = true
+  assert.throws(() => onChange?.(), /restrict boom/)
+  assert.equal(disposedCount, 0, 'failed restrict() must not dispose previous restriction')
+  assert.deepEqual(activeDeny, ['read', 'write'])
+
+  failNext = false
+  onChange?.()
+  assert.equal(disposedCount, 1)
+  assert.deepEqual(activeDeny, ['bash', 'read', 'write'])
+
+  // Explicit run_code in deny logs a warning and never passes run_code to restrict().
+  let denyOnlyCapture: readonly string[] | undefined
+  let denyOnlyChangeRegistered = false
+  codexSurface.apply({
+    logger: { info() {}, warn(msg: string) { warnings.push(msg) } },
+    get() { return undefined },
+    on(event: string) {
+      if (event === 'tools/change') denyOnlyChangeRegistered = true
+      return () => {}
+    },
+    tools: {
+      register: () => () => {},
+      names: () => ({ restrictable: new Set(), known: new Set() }),
+      restrict({ deny }: { deny?: readonly string[] }) {
+        denyOnlyCapture = deny
+        return () => {}
+      },
+    },
+  } as HostValue, { deny: ['read', 'run_code'] })
+  assert.deepEqual(denyOnlyCapture, ['read'])
+  assert.equal(denyOnlyChangeRegistered, false, 'deny-only mode skips unnecessary tools/change subscription')
+  assert.ok(warnings.some(msg => msg.includes('run_code')))
+  void onSettings
+})
+
+await test('persona strips DSH harness dev contexts in strict mode and keeps them when suppressHarnessContext is false', async () => {
+  const host = new Context()
+  try {
+    await mountSessions(host)
+    await mount(host, SessionProjectionRegistry)
+    await mount(host, SystemPrompt, { includeHarnessIdentity: false })
+    host.systemPrompt.context({ name: 'harness:source', order: 200, text: 'DSH checkout path', interpolate: false })
+    host.systemPrompt.context({ name: 'app:web-surface', order: 210, text: 'DSH web URL', interpolate: false })
+    host.systemPrompt.context({ name: 'custom:runtime', order: 220, text: 'Keep me', interpolate: false })
+
+    const strictKey = { id: 'strict' }
+    const creatorKey = { id: 'creator' }
+    let strictScope: HostValue
+    let creatorScope: HostValue
+    await mount(host, {
+      name: 'persona-context-scopes',
+      inject: ['systemPrompt'],
+      async apply(ctx: HostValue) {
+        const s = createScope(ctx, strictKey)
+        s.ctx.plugin(codexPersona, { complete: true })
+        await s.ctx.fiber.await()
+        strictScope = scopeOf(s.ctx)
+
+        const c = createScope(ctx, creatorKey)
+        c.ctx.plugin(codexPersona, { complete: true, suppressHarnessContext: false })
+        await c.ctx.fiber.await()
+        creatorScope = scopeOf(c.ctx)
+      },
+    })
+
+    const strictNames = (await host.systemPrompt.assemble({ scope: strictScope })).contexts.map((c: HostValue) => c.name)
+    assert.deepEqual(strictNames, ['custom:runtime'])
+
+    const creatorNames = (await host.systemPrompt.assemble({ scope: creatorScope })).contexts.map((c: HostValue) => c.name)
+    assert.deepEqual(creatorNames, ['harness:source', 'app:web-surface', 'custom:runtime'])
+  } finally {
+    await host.fiber.dispose()
+  }
 })

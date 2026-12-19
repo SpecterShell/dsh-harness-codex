@@ -13,7 +13,7 @@
 dsh plugin --profile web add @spectershell/dsh-harness-codex
 ```
 
-重启 DSH 后，新建会话时可以选择 **Codex mode**、**Codex strict mode**、**Codex PTC** 和 **Codex Creator** 预设。本包要求 DSH 0.2.2-rc.1 或之后的 0.2 版本，以及 Node.js 24.9 或更新版本。
+重启 DSH 后，新建会话时可以选择 **Codex mode**、**Codex strict mode**、**Codex PTC** 和 **Codex Creator** 预设。本包要求 DSH 0.3.0-rc.1 或之后的 0.3 版本，以及 Node.js 24.9 或更新版本。
 
 ## 功能
 

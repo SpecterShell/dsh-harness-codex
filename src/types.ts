@@ -161,15 +161,20 @@ export interface WriteStdinArgs {
   max_output_tokens?: number
 }
 
-/** The visible names and restriction operation used by the surface plugin. */
-export interface ToolsView {
-  readonly restrictableNames: ReadonlySet<string>
+/** The restrictable and known tool names reported by DSH 0.3.x `tools.names()`. */
+export interface ToolsNames {
+  readonly restrictable: ReadonlySet<string>
+  readonly known: ReadonlySet<string>
 }
 
-/** Tool and scope registry members used by these plugins. */
+/**
+ * Tool and scope registry members used by these plugins.
+ * Note: `names()` is a TypeScript-private runtime method on DSH 0.3.0-rc.2's
+ * `ToolsService` (accessed through a guarded adapter in `surface.ts`).
+ */
 export interface ToolsService {
   register<Args, Value>(definition: ToolDefinition<Args, Value>): () => void
-  view(scope?: unknown): ToolsView
+  names?(scope?: unknown): ToolsNames
   restrict(filter: { deny?: readonly string[]; allow?: readonly string[] }): () => void
 }
 
@@ -188,9 +193,16 @@ export interface SystemPromptSection {
   interpolate?: boolean
 }
 
-/** System-prompt registry members the persona plugin uses. */
+/** System-prompt registry members the persona and exec plugins use. */
 export interface SystemPromptService {
   section(section: SystemPromptSection): () => void
+  context?(entry: {
+    name: string
+    order: number
+    text: string | ((context: PromptContext) => string)
+    required?: boolean
+    interpolate?: boolean
+  }): () => void
   getSectionOrder(name: string): number
 }
 
@@ -317,6 +329,7 @@ export interface ShellExecSpec {
 /** Shell executor members the exec plugin uses. */
 export interface ShellExecutorService {
   readonly sandboxMode?: string
+  readonly program?: { readonly dialect: 'bash' | 'pwsh'; readonly executable: string }
   resolve(request: ShellExecRequest): ShellExecSpec
   execute(spec: ShellExecSpec): Promise<ShellExecution>
 }
@@ -469,6 +482,7 @@ export interface ExecServices {
   sandboxPolicy: SandboxPolicyService
   sandbox: SandboxProviderService
   approval: ApprovalService
+  systemPrompt: SystemPromptService
 }
 
 /** Context of the exec row. */

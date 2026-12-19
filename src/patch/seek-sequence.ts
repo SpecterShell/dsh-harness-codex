@@ -25,9 +25,8 @@ function normalizePunctuation(value: string): string {
     .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/gu, ' ')
 }
 
-/** The four matching passes in Codex's order. */
-const PASSES: ReadonlyArray<(line: string) => string> = [
-  line => line,
+/** The three progressively looser passes tried after exact line equality. */
+const FUZZY_PASSES: ReadonlyArray<(line: string) => string> = [
   line => trimEnd(line),
   line => trimWhitespace(line),
   normalizePunctuation,
@@ -56,13 +55,44 @@ export function seekSequence(
   if (pattern.length > lines.length) return undefined
   const last = lines.length - pattern.length
   const first = eof ? Math.max(start, last) : start
-  for (const normalize of PASSES) {
+
+  // Pass 0: exact line equality with zero normalization allocations.
+  for (let index = first; index <= last; index += 1) {
+    let matched = true
+    for (let offset = 0; offset < pattern.length; offset += 1) {
+      if (lines[index + offset] !== pattern[offset]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return index
+  }
+
+  // Passes 1-3: pre-normalize the pattern once per pass and memoize only the
+  // candidate slice `[first, lines.length)` (skipping array allocation when only
+  // one candidate exists, e.g. `eof=true`).
+  const singleCandidate = first === last
+  for (const normalize of FUZZY_PASSES) {
+    const expected = pattern.map(normalize)
+    const normalizedLines = singleCandidate ? undefined : new Array<string | undefined>(lines.length - first)
     for (let index = first; index <= last; index += 1) {
       let matched = true
-      for (let offset = 0; offset < pattern.length; offset += 1) {
-        const expected = pattern[offset] as string
-        const actual = lines[index + offset] as string
-        if (normalize(actual) !== normalize(expected)) {
+      for (let offset = 0; offset < expected.length; offset += 1) {
+        const lineIndex = index + offset
+        let actual: string
+        if (normalizedLines === undefined) {
+          actual = normalize(lines[lineIndex] as string)
+        } else {
+          const slot = lineIndex - first
+          const cached = normalizedLines[slot]
+          if (cached === undefined) {
+            actual = normalize(lines[lineIndex] as string)
+            normalizedLines[slot] = actual
+          } else {
+            actual = cached
+          }
+        }
+        if (actual !== expected[offset]) {
           matched = false
           break
         }

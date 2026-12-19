@@ -42,11 +42,12 @@ export function resolveMaxTokens(requested: number | undefined): number {
  * @returns the possibly truncated text and its pre-truncation token count.
  */
 export function truncateOutput(text: string, maxTokens: number): { text: string; original: number } {
-  const bytes = Buffer.from(text, 'utf8')
+  const byteLength = Buffer.byteLength(text, 'utf8')
   const maxBytes = maxTokens * 4
-  const original = approxTokenCount(text)
-  if (bytes.length <= maxBytes) return { text, original }
+  const original = Math.ceil(byteLength / 4)
+  if (byteLength <= maxBytes) return { text, original }
 
+  const bytes = Buffer.from(text, 'utf8')
   const leftBudget = Math.floor(maxBytes / 2)
   const rightBudget = maxBytes - leftBudget
   const start = floorBoundary(bytes, leftBudget)
@@ -96,7 +97,11 @@ export function generateChunkId(): string {
 /** Rust's `str::lines()` does not count a trailing newline as another line. */
 function countLines(text: string): number {
   if (text.length === 0) return 0
-  return text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
+  let lines = 1
+  for (let pos = text.indexOf('\n'); pos >= 0; pos = text.indexOf('\n', pos + 1)) {
+    lines += 1
+  }
+  return text.endsWith('\n') ? lines - 1 : lines
 }
 
 /** Move down to the nearest UTF-8 character boundary, like Rust's `floor_char_boundary`. */

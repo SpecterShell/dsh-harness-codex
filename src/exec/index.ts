@@ -1,5 +1,7 @@
+import { constants as osConstants } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { finished } from 'node:stream/promises'
+import { StringDecoder } from 'node:string_decoder'
 import { isRecord } from '../guards.ts'
 import { formatExecOutput, generateChunkId, resolveMaxTokens, truncateOutput } from './output.ts'
 import { createSandboxController } from './sandbox.ts'
@@ -23,10 +25,17 @@ import type {
   WriteStdinArgs,
 } from '../types.js'
 
-/** Codex's initial `exec_command` wait defaults to 10 s and clamps to 250 ms–30 s. */
+/** Codex's initial `exec_command` wait defaults to 10 s and clamps to 250 ms–30 s (10 s–30 s on Windows). */
 const DEFAULT_EXEC_YIELD_MS = 10_000
 const MIN_YIELD_MS = 250
+const WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS = 10_000
 const MAX_YIELD_MS = 30_000
+
+/** Upstream Codex Windows PowerShell safety rules (`shell_spec.rs`, `windows_shell_guidance`). */
+export const WINDOWS_SHELL_GUIDANCE = `Windows safety rules:
+- Do not compose destructive filesystem commands across shells. Do not enumerate paths in PowerShell and then pass them to \`cmd /c\`, batch builtins, or another shell for deletion or moving. Use one shell end-to-end, prefer native PowerShell cmdlets such as \`Remove-Item\` / \`Move-Item\` with \`-LiteralPath\`, and avoid string-built shell commands for file operations.
+- Before any recursive delete or move on Windows, verify the resolved absolute target paths stay within the intended workspace or explicitly named target directory. Never issue a recursive delete or move against a computed path if the final target has not been checked.
+- When using \`Start-Process\` to launch a background helper or service, pass \`-WindowStyle Hidden\` unless the user explicitly asked for a visible interactive window. Use visible windows only for interactive tools the user needs to see or control.`
 
 /** Codex's `write_stdin` defaults: 250 ms for writes, at least 5 s for empty polls. */
 const DEFAULT_WRITE_YIELD_MS = 250
@@ -56,6 +65,19 @@ const UNIFIED_EXEC_ENV: Record<string, string> = {
   CODEX_CI: '1',
 }
 
+/**
+ * Windows PowerShell variant of `UNIFIED_EXEC_ENV`: keeps pager/color suppression
+ * and `CODEX_CI`, while omitting POSIX-only `TERM`/`LANG`/`LC_*` overrides.
+ */
+const UNIFIED_EXEC_ENV_PWSH: Record<string, string> = {
+  NO_COLOR: '1',
+  COLORTERM: '',
+  PAGER: 'cat',
+  GIT_PAGER: 'cat',
+  GH_PAGER: 'cat',
+  CODEX_CI: '1',
+}
+
 /** Surfaced only when DSH's bounded stream buffer dropped bytes before we could read them. */
 const LOSSY_NOTICE = '[output truncated: some output was dropped before it could be read]\n'
 
@@ -67,6 +89,107 @@ interface CollectedOutput {
   text: string
   lossy: boolean
   exitCode: number | undefined
+  settled: boolean
+}
+
+/**
+ * Rolling bounded UTF-8 byte buffer used by TTY sessions so an unpolled noisy
+ * process cannot grow host memory without bound. Keeps the newest `maxBytes`
+ * bytes, aligns trims to UTF-8 character boundaries, and marks `lossy = true`
+ * whenever older bytes were discarded before being read.
+ */
+export class BoundedUtf8Buffer {
+  #chunks: Buffer[] = []
+  #bytes = 0
+  #lossy = false
+  #decoder = new StringDecoder('utf8')
+  readonly #maxBytes: number
+
+  constructor(maxBytes = STDOUT_MAX_BYTES) {
+    this.#maxBytes = maxBytes
+  }
+
+  push(chunk: string | Uint8Array): void {
+    const text = typeof chunk === 'string'
+      ? chunk
+      : this.#decoder.write(
+          Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+        )
+    this.#appendText(text)
+  }
+
+  /** Flush any trailing incomplete UTF-8 sequence when the stream ends. */
+  end(): void {
+    const tail = this.#decoder.end()
+    if (tail.length > 0) this.#appendText(tail)
+  }
+
+  #appendText(text: string): void {
+    if (text.length === 0) return
+    const buf = Buffer.from(text, 'utf8')
+    if (buf.length >= this.#maxBytes) {
+      const dropped = this.#bytes > 0 || buf.length > this.#maxBytes
+      let start = buf.length - this.#maxBytes
+      while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start += 1
+      this.#chunks = [buf.subarray(start)]
+      this.#bytes = this.#chunks[0]!.length
+      if (dropped) this.#lossy = true
+      return
+    }
+    this.#chunks.push(buf)
+    this.#bytes += buf.length
+    if (this.#bytes <= this.#maxBytes) return
+    this.#lossy = true
+    let excess = this.#bytes - this.#maxBytes
+    while (excess > 0 && this.#chunks.length > 0) {
+      const head = this.#chunks[0]!
+      if (head.length <= excess) {
+        this.#chunks.shift()
+        this.#bytes -= head.length
+        excess -= head.length
+      } else {
+        let start = excess
+        while (start < head.length && (head[start]! & 0xc0) === 0x80) start += 1
+        const trimmed = head.subarray(start)
+        if (trimmed.length === 0) {
+          this.#chunks.shift()
+        } else {
+          this.#chunks[0] = trimmed
+        }
+        this.#bytes -= start
+        excess = 0
+      }
+    }
+  }
+
+  read(): { text: string; lossy: boolean } {
+    const lossy = this.#lossy
+    if (this.#chunks.length === 0) {
+      this.#lossy = false
+      return { text: '', lossy }
+    }
+    const merged = this.#chunks.length === 1 ? this.#chunks[0]! : Buffer.concat(this.#chunks, this.#bytes)
+    let start = 0
+    if (lossy) {
+      while (start < merged.length && (merged[start]! & 0xc0) === 0x80) start += 1
+    }
+    const text = (start === 0 ? merged : merged.subarray(start)).toString('utf8')
+    this.#chunks = []
+    this.#bytes = 0
+    this.#lossy = false
+    return { text, lossy }
+  }
+}
+
+/** Map a settled process outcome to a numeric exit code (preserving signal exits as 128 + signum). */
+function resolveExitCode(outcome: ProcessOutcome): number {
+  if (outcome.exitCode !== null && outcome.exitCode !== undefined) return outcome.exitCode
+  if (outcome.signal !== null && outcome.signal !== undefined) {
+    const signals = osConstants.signals as Record<string, number | undefined>
+    const signum = signals[outcome.signal]
+    return typeof signum === 'number' ? 128 + signum : -1
+  }
+  return -1
 }
 
 /** Fields needed to start one fresh process. */
@@ -108,8 +231,28 @@ export function apply(ctx: ExecContext): void {
   // A session or subagent that ends leaves no one able to reach its session
   // ids, so its processes would otherwise run until the preset unloads.
   ctx.on('agent/disposed', ({ agent }: { agent: { id: string } }) => sessions.disposeOwner(agent.id))
+  const systemPrompt = ctx.get('systemPrompt')
+  if (systemPrompt?.context !== undefined) {
+    const shellName = isPwshShell(ctx) ? 'powershell' : 'bash'
+    ctx.effect(
+      () => systemPrompt.context!({
+        name: 'codex:shell-environment',
+        order: 100,
+        text: `Shell: ${shellName}.`,
+        required: true,
+        interpolate: false,
+      }),
+      'codex:shell-environment',
+    )
+  }
   ctx.tools.register(execCommandTool(ctx, sessions, sandbox))
   ctx.tools.register(writeStdinTool(sessions))
+}
+
+function isPwshShell(ctx: ExecContext): boolean {
+  const dialect = ctx.shell.program?.dialect
+  if (dialect !== undefined) return dialect === 'pwsh'
+  return process.platform === 'win32'
 }
 
 function execCommandTool(
@@ -117,18 +260,26 @@ function execCommandTool(
   sessions: ExecSessions,
   sandbox: SandboxController | undefined,
 ): ToolDefinition<ExecCommandArgs, string> {
+  const yieldDescription = process.platform === 'win32'
+    ? 'Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms.'
+    : 'Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.'
   const properties: Record<string, JsonSchema> = {
     cmd: { type: 'string', description: 'Shell command to execute.' },
     workdir: { type: 'string', description: 'Working directory for the command. Defaults to the turn cwd.' },
     tty: { type: 'boolean', description: 'True allocates a PTY for the command; false or omitted uses plain pipes.' },
-    yield_time_ms: { type: 'number', description: 'Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.' },
+    yield_time_ms: { type: 'number', description: yieldDescription },
     max_output_tokens: { type: 'number', description: 'Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.' },
   }
   if (sandbox !== undefined) Object.assign(properties, sandbox.schemaFields())
 
+  const baseDescription = 'Runs a command in a PTY, returning output or a session ID for ongoing interaction.'
+  const description = isPwshShell(ctx)
+    ? `${baseDescription}\n\n${WINDOWS_SHELL_GUIDANCE}`
+    : baseDescription
+
   return {
     name: 'exec_command',
-    description: 'Runs a command in a PTY, returning output or a session ID for ongoing interaction.',
+    description,
     parameters: { type: 'object', properties, required: ['cmd'], additionalProperties: false },
     output: {
       schema: { type: 'string' },
@@ -150,7 +301,7 @@ function execCommandTool(
       try {
         process = await startProcess({ ctx, command, workdir, dshEnv, tty: args.tty === true, policy, sandbox, exec })
       } catch (error) {
-        throw new Error(`exec_command failed: ${describe(error)}`)
+        throw new Error(`exec_command failed: ${describe(error)}`, { cause: error })
       }
 
       await waitUntil(process, start + yieldTimeMs, exec.signal)
@@ -172,7 +323,7 @@ function execCommandTool(
         process.kill()
         exec.signal.throwIfAborted()
       }
-      const sessionId = process.running() ? sessions.add(ownerOf(exec), process) : undefined
+      const sessionId = collected.settled ? undefined : sessions.add(ownerOf(exec), process)
       return buildResponse({ start, sessionId, maxTokens, ...collected })
     },
   }
@@ -243,9 +394,8 @@ function writeStdinTool(sessions: ExecSessions): ToolDefinition<WriteStdinArgs, 
         throw new Error(`write_stdin failed: ${describe(error)}`)
       }
 
-      const running = entry.process.running()
-      if (!running) sessions.remove(id)
-      return buildResponse({ start, sessionId: running ? id : undefined, maxTokens, ...collected })
+      if (collected.settled) sessions.remove(id)
+      return buildResponse({ start, sessionId: collected.settled ? undefined : id, maxTokens, ...collected })
     },
   }
 }
@@ -278,7 +428,11 @@ async function startProcess({
   }
 
   const spec = ctx.shell.resolve(request)
-  const argv = ['bash', '-c', command]
+  const pwsh = isPwshShell(ctx)
+  const executable = ctx.shell.program?.executable ?? (pwsh ? 'pwsh' : 'bash')
+  const argv = pwsh
+    ? [executable, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
+    : [executable, '-c', command]
   const confined = policy !== undefined && policy.mode !== 'danger-full-access'
     ? await sandbox!.confine(argv, policy, exec.signal)
     : { argv }
@@ -287,9 +441,9 @@ async function startProcess({
     cwd: spec.workdir,
     rows: 24,
     cols: 80,
-    terminalType: 'xterm-256color',
+    terminalType: pwsh ? 'xterm-256color' : 'dumb',
     graceMs: 1_000,
-    env: { ...UNIFIED_EXEC_ENV, ...(dshEnv ?? {}) },
+    env: { ...(pwsh ? UNIFIED_EXEC_ENV_PWSH : UNIFIED_EXEC_ENV), ...(dshEnv ?? {}) },
     // Only cancels terminal allocation; the running command is not bound to it.
     signal: exec.signal,
   })
@@ -319,49 +473,76 @@ function pipeProcess(proc: ShellExecution): PipeExecProcess {
 }
 
 /**
- * Accumulate terminal output in delivery order. `read` advances a cursor so
- * consecutive responses never repeat or lose bytes; settlement waits for the
- * output stream to drain so the final poll includes everything the process
- * wrote before exiting.
+ * Accumulate terminal output in delivery order inside a bounded 1 MiB UTF-8
+ * buffer so an unpolled TTY command cannot exhaust host memory. Settlement
+ * waits for the output stream to drain so the final poll includes everything
+ * the process wrote before exiting, and natural background exits automatically
+ * release ConPTY worker handles once drained while keeping buffered output and
+ * exit status readable by a later `write_stdin` poll.
  */
 function terminalProcess(handle: SubprocessTerminalHandle): TerminalExecProcess {
   let status: 'running' | 'completed' | 'killed' = 'running'
   let failure: unknown
   let outcome!: ProcessOutcome
-  let text = ''
-  let cursor = 0
+  const buffer = new BoundedUtf8Buffer(STDOUT_MAX_BYTES)
 
-  handle.output.setEncoding('utf8')
-  handle.output.on('data', (chunk: string) => { text += chunk })
-  const drained = finished(handle.output).catch(() => {})
+  handle.output.on('data', (chunk: string | Uint8Array) => { buffer.push(chunk) })
+  const drained = finished(handle.output).catch(() => {}).finally(() => { buffer.end() })
   const exited = handle.done.then(
     value => { outcome = value; status = 'completed' },
     (error: unknown) => { failure = error; status = 'killed' },
   )
+  let cleanupPromise: Promise<void> | undefined
+  const cleanup = (): Promise<void> => cleanupPromise ??= (async () => {
+    await handle.terminate().catch(() => {})
+    await releaseWindowsConptyWorker(handle)
+  })()
+  // Release underlying ConPTY worker handles promptly after natural exit +
+  // output drain even if the model never polls the yielded session again.
+  void exited.then(() => drained).then(() => cleanup())
 
   return {
     tty: true,
     exited,
     running: () => status === 'running',
-    read: () => {
-      const delta = text.slice(cursor)
-      if (text.length > STDOUT_MAX_BYTES) {
-        text = text.slice(cursor)
-        cursor = 0
-      } else {
-        cursor = text.length
-      }
-      return { text: delta, lossy: false }
-    },
+    read: () => buffer.read(),
     write: (chars: string) => handle.write(chars),
     async settle(): Promise<ProcessOutcome> {
-      await exited
-      if (failure !== undefined) throw failure
-      await drained
-      return { exitCode: outcome.exitCode, signal: outcome.signal }
+      try {
+        await exited
+        if (failure !== undefined) throw failure
+        await drained
+        return { exitCode: outcome.exitCode, signal: outcome.signal }
+      } finally {
+        await cleanup()
+      }
     },
-    kill: () => { handle.terminate().catch(() => {}) },
+    kill: () => {
+      void cleanup()
+    },
   }
+}
+
+/**
+ * Compatibility teardown for Windows ConPTY under DSH 0.3.0-rc.2:
+ * `dsh-subprocess-local`'s `handle.terminate()` leaves node-pty's conout worker
+ * thread and sockets open after normal exit, keeping the Node event loop alive.
+ * Isolated here so it degrades silently once upstream closes them natively.
+ */
+async function releaseWindowsConptyWorker(handle: SubprocessTerminalHandle): Promise<void> {
+  if (process.platform !== 'win32') return
+  const agent = (handle as {
+    terminal?: {
+      _agent?: {
+        _conoutSocketWorker?: { _worker?: { terminate?: () => Promise<unknown> } }
+        _inSocket?: { destroy?: () => void }
+        _outSocket?: { destroy?: () => void }
+      }
+    }
+  }).terminal?._agent
+  agent?._inSocket?.destroy?.()
+  agent?._outSocket?.destroy?.()
+  await agent?._conoutSocketWorker?._worker?.terminate?.().catch(() => {})
 }
 
 /**
@@ -371,13 +552,14 @@ function terminalProcess(handle: SubprocessTerminalHandle): TerminalExecProcess 
  */
 async function collect(process: ExecProcess): Promise<CollectedOutput> {
   const first = process.read()
-  if (process.running()) return { text: first.text, lossy: first.lossy, exitCode: undefined }
+  if (process.running()) return { text: first.text, lossy: first.lossy, exitCode: undefined, settled: false }
   const outcome = await process.settle()
   const rest = process.read()
   return {
     text: `${first.text}${rest.text}`,
     lossy: first.lossy || rest.lossy,
-    exitCode: outcome.exitCode ?? undefined,
+    exitCode: resolveExitCode(outcome),
+    settled: true,
   }
 }
 
@@ -388,12 +570,13 @@ async function collect(process: ExecProcess): Promise<CollectedOutput> {
  */
 async function collectStable(process: ExecProcess): Promise<CollectedOutput> {
   const first = await collect(process)
-  if (first.exitCode !== undefined || process.running()) return first
+  if (first.settled || process.running()) return first
   const final = await collect(process)
   return {
     text: `${first.text}${final.text}`,
     lossy: first.lossy || final.lossy,
     exitCode: final.exitCode,
+    settled: final.settled,
   }
 }
 
@@ -433,9 +616,13 @@ async function waitUntil(process: ExecProcess, deadline: number, signal: AbortSi
   if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
 }
 
-/** Codex's `clamp_yield_time`: 250 ms–30 s, with the default applied by the caller. */
-function clampYield(yieldTimeMs: number): number {
-  return Math.min(Math.max(yieldTimeMs, MIN_YIELD_MS), MAX_YIELD_MS)
+/**
+ * Codex's `clamp_yield_time`: 250 ms–30 s on POSIX and 10 s–30 s on Windows
+ * (`WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS`), with the default applied by the caller.
+ */
+export function clampYield(yieldTimeMs: number, platform: NodeJS.Platform = process.platform): number {
+  const floor = platform === 'win32' ? WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS : MIN_YIELD_MS
+  return Math.min(Math.max(yieldTimeMs, floor), MAX_YIELD_MS)
 }
 
 /** Codex clamps empty polls to 5 s–300 s and non-empty writes to at most 30 s. */

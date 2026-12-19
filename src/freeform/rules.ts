@@ -16,9 +16,22 @@ export interface FreeformRule {
   model?: string
 }
 
+/** Pre-compiled matcher predicate for one glob field. */
+type PatternPredicate = (value: string) => boolean
+
+/** One compiled provider/model rule ready for request-time matching. */
+export interface CompiledRule {
+  readonly provider?: string
+  readonly model?: string
+  readonly matchProvider: PatternPredicate
+  readonly matchModel: PatternPredicate
+}
+
+const MATCH_ANY: PatternPredicate = () => true
+
 /** The compiled form the bridge consults on every request. */
 export interface Matcher {
-  rules: FreeformRule[]
+  rules: CompiledRule[]
   catalogSlugs: readonly string[]
 }
 
@@ -29,11 +42,31 @@ export interface RuleConfig {
   codexCatalog?: unknown
 }
 
-/** `*` is the only glob metacharacter, and it matches any run of characters. */
-function glob(pattern: string, value: string): boolean {
-  if (pattern === '*') return true
-  const source = pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')
-  return new RegExp(`^${source}$`).test(value)
+/**
+ * Compile a glob pattern (`*` matches any run of characters) into a linear-time
+ * predicate without regex backtracking.
+ */
+function compileGlob(pattern: string): PatternPredicate {
+  if (!pattern.includes('*')) return value => value === pattern
+  const parts = pattern.split('*')
+  const prefix = parts[0]!
+  const suffix = parts[parts.length - 1]!
+  const middle = parts.slice(1, -1).filter(part => part.length > 0)
+  if (prefix.length === 0 && suffix.length === 0 && middle.length === 0) return MATCH_ANY
+  const minLength = prefix.length + suffix.length + middle.reduce((sum, part) => sum + part.length, 0)
+  return value => {
+    if (value.length < minLength) return false
+    if (prefix.length > 0 && !value.startsWith(prefix)) return false
+    if (suffix.length > 0 && !value.endsWith(suffix)) return false
+    let cursor = prefix.length
+    const limit = value.length - suffix.length
+    for (const part of middle) {
+      const found = value.indexOf(part, cursor)
+      if (found < 0 || found + part.length > limit) return false
+      cursor = found + part.length
+    }
+    return true
+  }
 }
 
 /**
@@ -93,7 +126,12 @@ export function compileConfig(
     }
   }
   const codexCatalog = config.codexCatalog === true
-  const validRules = rules as FreeformRule[]
+  const validRules = (rules as FreeformRule[]).map((rule): CompiledRule => ({
+    ...(rule.provider === undefined ? {} : { provider: rule.provider }),
+    ...(rule.model === undefined ? {} : { model: rule.model }),
+    matchProvider: rule.provider === undefined ? MATCH_ANY : compileGlob(rule.provider),
+    matchModel: rule.model === undefined ? MATCH_ANY : compileGlob(rule.model),
+  }))
   if (validRules.length === 0 && !codexCatalog) return undefined
   return { rules: validRules, catalogSlugs: codexCatalog ? catalogSlugs : [] }
 }
@@ -106,8 +144,6 @@ export function compileConfig(
  * @returns whether this route is enabled.
  */
 export function matches(matcher: Matcher, provider: string, model: string): boolean {
-  if (matcher.rules.some(rule =>
-    (rule.provider === undefined || glob(rule.provider, provider))
-    && (rule.model === undefined || glob(rule.model, model)))) return true
+  if (matcher.rules.some(rule => rule.matchProvider(provider) && rule.matchModel(model))) return true
   return matcher.catalogSlugs.length > 0 && matchCatalogSlug(matcher.catalogSlugs, model) !== undefined
 }

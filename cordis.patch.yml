@@ -40,7 +40,6 @@
               maxBytes: 32768
           - id: exec
             name: '@spectershell/dsh-harness-codex/exec'
-            disabled: !!js process.platform === 'win32'
           - id: patch
             name: '@spectershell/dsh-harness-codex/patch'
           - id: freeform-patch
@@ -143,7 +142,6 @@
               maxBytes: 32768
           - id: exec
             name: '@spectershell/dsh-harness-codex/exec'
-            disabled: !!js process.platform === 'win32'
           - id: patch
             name: '@spectershell/dsh-harness-codex/patch'
           - id: freeform-patch
@@ -227,13 +225,14 @@
         plugins:
           - id: persona
             name: '@spectershell/dsh-harness-codex/persona'
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
             config:
               # Keep every inherited prompt section instead of replacing them;
               # the PTC transport instructions and tool SDK render after the
-              # persona.
+              # persona. Still strip DSH self-development contexts.
               complete: false
+              suppressHarnessContext: true
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -246,7 +245,6 @@
               maxBytes: 32768
           - id: exec
             name: '@spectershell/dsh-harness-codex/exec'
-            disabled: !!js process.platform === 'win32'
           - id: patch
             name: '@spectershell/dsh-harness-codex/patch'
           - id: freeform-patch
@@ -305,8 +303,8 @@
                 name: '@spectershell/dsh-harness-codex/compaction'
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
-          - id: tool-executor-ptc
-            name: '@deepseek-ai/dsh-tool-executor-ptc'
+          - id: tool-registry-ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'
     # Creator starts from the strict preset and adds the tooling for writing
     # DSH plugins: runtime inspection, the package's skills, and the plugin
     # manager and market tools when a profile context is available.
@@ -323,6 +321,8 @@
         plugins:
           - id: persona
             name: '@spectershell/dsh-harness-codex/persona'
+            config:
+              suppressHarnessContext: false
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: agent-instructions
@@ -337,7 +337,6 @@
               maxBytes: 32768
           - id: exec
             name: '@spectershell/dsh-harness-codex/exec'
-            disabled: !!js process.platform === 'win32'
           - id: patch
             name: '@spectershell/dsh-harness-codex/patch'
           - id: freeform-patch

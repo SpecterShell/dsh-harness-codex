@@ -22,6 +22,7 @@ import { dirname, join, resolve } from 'node:path'
 import type {
   Agent,
   FileSystemService,
+  FsInfo,
   FsTarget,
   InstructionTextBlock,
   InstructionsContext,
@@ -94,6 +95,7 @@ export interface ProjectInstructions {
 interface Candidate {
   target: FsTarget
   absolutePath: string
+  info: FsInfo
 }
 
 /**
@@ -121,7 +123,7 @@ export async function readProjectInstructions(options: ProjectInstructionsOption
     if (remaining <= 0) break
     const candidate = await firstCandidate(directory, names, fs, signal)
     if (candidate === undefined) continue
-    const content = await readBounded(fs, candidate.target, remaining, signal)
+    const content = await readBounded(fs, candidate.target, candidate.info, remaining, signal)
     if (content === undefined || content.trim().length === 0) continue
     files.push({ absolutePath: candidate.absolutePath, content })
     remaining -= Buffer.byteLength(content, 'utf8')
@@ -169,8 +171,9 @@ export function apply(ctx: InstructionsContext, config: InstructionsConfig = {})
 
 /** Digest of the project docs the newest committed project message made visible. */
 function visibleProjectDigest(agent: Agent): string | undefined {
-  for (const seq of agent.session.surface.nodes.toReversed()) {
-    const event = agent.session.eventAt(seq)
+  const nodes = agent.session.surface.nodes
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    const event = agent.session.eventAt(nodes[index]!)
     if (event?.type !== 'user/message' || event.data.source?.kind !== 'project-instructions') continue
     const digest = event.data.source.digest
     if (typeof digest === 'string') return digest
@@ -245,7 +248,8 @@ async function firstCandidate(
     const absolutePath = join(directory, name)
     try {
       const target = await fs.resolve(absolutePath, { signal })
-      if ((await fs.stat(target, signal))?.type === 'file') return { target, absolutePath }
+      const info = await fs.stat(target, signal)
+      if (info?.type === 'file') return { target, absolutePath, info }
     } catch {
       signal?.throwIfAborted()
     }
@@ -257,14 +261,17 @@ async function firstCandidate(
 async function readBounded(
   fs: FileSystemService,
   target: FsTarget,
+  info: FsInfo,
   maxBytes: number,
   signal: AbortSignal | undefined,
 ): Promise<string | undefined> {
   try {
-    const info = await fs.stat(target, signal)
-    if (info?.type !== 'file') return undefined
     const size = info.size
-    if (size === undefined) return decodePrefix(await fs.readBytes(target, signal, maxBytes), false)
+    if (size === undefined) {
+      const bytes = await fs.readByteRange(target, { offset: 0, length: maxBytes + 1 }, signal)
+      const clipped = bytes.length > maxBytes
+      return decodePrefix(clipped ? bytes.subarray(0, maxBytes) : bytes, clipped)
+    }
     if (size === 0) return ''
     const bytes = await fs.readByteRange(target, { offset: 0, length: Math.min(size, maxBytes) }, signal)
     return decodePrefix(bytes, size > maxBytes)

@@ -1,10 +1,10 @@
 # Differences from Codex
 
-This preset follows [OpenAI Codex](https://github.com/openai/codex) at commit [ca21fe65](https://github.com/openai/codex/tree/ca21fe65d18a9b6326759fb4263c65dfbb645aa5). It runs inside DeepSeek Harness with DSH's agent loop, sandbox and approvals, so some behaviors differ. Each item below states the reason.
+This preset follows [OpenAI Codex](https://github.com/openai/codex) at commit [fc20a543](https://github.com/openai/codex/tree/fc20a54317edd6c76c6c40687d05274c69691051). It runs inside DeepSeek Harness with DSH's agent loop, sandbox and approvals, so some behaviors differ. Each item below states the reason.
 
 ## exec_command and write_stdin
 
-- The `shell` and `login` options are absent, because the DSH shell service always runs bash and has no login mode.
+- The `shell` and `login` options are absent, because DSH's `ctx.shell` service owns shell selection (PowerShell on Windows, bash on POSIX) and startup flags without exposing per-call shell/login overrides on the pipe path.
 - The `prefix_rule` and `with_additional_permissions` options are absent, because DSH approvals have no equivalent.
 - `require_escalated` runs that one command in DSH's `danger-full-access` mode after approval. This is the closest DSH mode to Codex's unsandboxed execution.
 - Without a TTY, stderr follows stdout rather than interleaving with it, because DSH returns the two streams separately.
@@ -19,7 +19,7 @@ By default `apply_patch` is a JSON function with an `input` field. Codex present
 The tool itself is this package's port of Codex's parser and text updater, so it produces the same file results: BOMs and per-line endings survive, fuzzy matches keep the source spelling of context lines, an empty patch is rejected, and `*** End of File` inserts after the last line. Three differences remain, all in how a call is reported:
 
 - The tool returns DSH's structured commit value and renders the text from it. A successful patch prints Codex's `Success. Updated the following files:` block with `A`, `M` and `D` lines, though the paths are resolved paths rather than the spelling used in the patch. A stopped patch prints the operation report (completed, failed, not executed), where Codex stops at the failure and returns its error text.
-- The DSH Web UI presents the call in its tool card and shows the rendered result text. The diff card the native DSH patch tool registered is not part of this row; Codex renders the patch diff in its own terminal interface.
+- The DSH Web UI renders applied edits in its file-mutation diff card (with a free-form tag when bridged), falling back to the rendered reply text when diff metadata is absent; Codex renders the patch diff in its own terminal interface.
 - A sandbox denial and a refused escalation use DSH's text. A denial arrives as `Patch rejected before any change (N problems): ...` followed by the filesystem's own message, and a refused approval reads `the user rejected writing this patch without the sandbox`.
 
 ## update_plan and view_image

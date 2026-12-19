@@ -150,12 +150,33 @@ await test('the settings service wins for enabled and catalog and adds its rules
   assert.ok(!matches(matcher, 'other', 'gpt-4'))
 })
 
+await test('compileConfig ignores extraneous fields and globs match in linear time without backtracking', () => {
+  const polluted = compileConfig({
+    enabled: true,
+    rules: [{ provider: 'openai', matchModel: 'not-a-function' } as unknown],
+  }, [])
+  assert.ok(polluted)
+  assert.equal(matches(polluted, 'openai', 'gpt-6'), true)
+  assert.equal(matches(polluted, 'anthropic', 'gpt-6'), false)
+
+  const pathological = compileConfig({
+    enabled: true,
+    rules: [{ model: `${'a*'.repeat(30)}b` }],
+  }, [])
+  assert.ok(pathological)
+  const started = performance.now()
+  assert.equal(matches(pathological, 'any', 'a'.repeat(50_000)), false)
+  assert.ok(performance.now() - started < 200, 'linear-time glob matching must not backtrack')
+  assert.equal(matches(pathological, 'any', `${'a'.repeat(60)}b`), true)
+})
+
 await test('the surface row merges the settings allow list and re-syncs on a settings change', async t => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const restrictions: string[][] = []
+  const known = new Set(['apply_patch', 'exec_command', 'host_tool', 'ui_tool'])
   const fakeTools = {
-    view: () => ({ restrictableNames: new Set(['apply_patch', 'exec_command', 'host_tool', 'ui_tool']) }),
+    names: () => ({ restrictable: known, known }),
     restrict: (filter: { deny?: readonly string[] }) => {
       restrictions.push([...(filter.deny ?? [])])
       return () => {}

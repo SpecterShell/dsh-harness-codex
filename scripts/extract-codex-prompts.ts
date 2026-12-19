@@ -10,7 +10,7 @@
  * prompt and summary prefix. Every shipped prompt can then be refreshed from a
  * newer Codex checkout.
  *
- * Expected Codex commit: ca21fe65d18a9b6326759fb4263c65dfbb645aa5.
+ * Expected Codex commit: fc20a54317edd6c76c6c40687d05274c69691051.
  *
  * Usage: node scripts/extract-codex-prompts.ts <codex-checkout> [out-dir]
  */
@@ -35,9 +35,9 @@ const out = outArg ? resolve(outArg) : fileURLToPath(new URL('../prompts/codex/'
 const { models } = JSON.parse(
   await readFile(join(checkout, 'codex-rs/models-manager/models.json'), 'utf8')
 ) as { models: CodexModel[] }
-const fallback = await readFile(join(checkout, 'codex-rs/models-manager/prompt.md'))
-const compactPrompt = await readFile(join(checkout, 'codex-rs/prompts/templates/compact/prompt.md'))
-const compactSummaryPrefix = await readFile(join(checkout, 'codex-rs/prompts/templates/compact/summary_prefix.md'))
+const fallback = (await readFile(join(checkout, 'codex-rs/models-manager/prompt.md'), 'utf8')).replaceAll('\r\n', '\n')
+const compactPrompt = (await readFile(join(checkout, 'codex-rs/prompts/templates/compact/prompt.md'), 'utf8')).replaceAll('\r\n', '\n')
+const compactSummaryPrefix = (await readFile(join(checkout, 'codex-rs/prompts/templates/compact/summary_prefix.md'), 'utf8')).replaceAll('\r\n', '\n')
 
 await mkdir(out, { recursive: true })
 await writeFile(join(out, 'prompt.md'), fallback)

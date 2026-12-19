@@ -48,10 +48,10 @@ export const name = 'compaction-codex'
 export const inject = ['llm', 'tokenMeter', 'sessions']
 
 /** Codex's local compaction prompt (`prompts/templates/compact/prompt.md`). */
-export const COMPACT_PROMPT = readFileSync(new URL('../../prompts/codex/compact-prompt.md', import.meta.url), 'utf8')
+export const COMPACT_PROMPT = readFileSync(new URL('../../prompts/codex/compact-prompt.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
 /** Codex's summary prefix (`prompts/templates/compact/summary_prefix.md`). */
-export const SUMMARY_PREFIX = readFileSync(new URL('../../prompts/codex/compact-summary-prefix.md', import.meta.url), 'utf8')
+export const SUMMARY_PREFIX = readFileSync(new URL('../../prompts/codex/compact-summary-prefix.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
 /** Codex's default auto-compaction trigger is 90% of the model context window. */
 const AUTO_COMPACT_RATIO = 0.9
@@ -274,10 +274,10 @@ async function summarize(
 
 /** Create the engine over one plugin context. */
 function createEngine(ctx: CompactionContext): Engine {
-  // Last measured surface size at which automatic compaction failed to shrink;
-  // skip further attempts until new content arrives, so a small-window session
-  // does not pay for a summary call at every step.
-  let declinedTokens: number | undefined
+  // Last measured surface size per session/route at which automatic compaction
+  // failed to shrink; skip further attempts for that session on the same route
+  // and context window until new content arrives, without affecting other sessions.
+  const declined = new WeakMap<CompactionSession, { tokens: number; routeKey: string; contextWindow?: number }>()
 
   async function commit(
     agent: CompactionAgent,
@@ -445,18 +445,54 @@ function createEngine(ctx: CompactionContext): Engine {
     signal.throwIfAborted()
     const target = routedTarget(agent)
     if (target === undefined) return null
-    const header = agent.session.requestHeader()
-    const measurement = ctx.tokenMeter.measure(agent.session, header)
+    const session = agent.session
+    const header = session.requestHeader()
+    const measurement = ctx.tokenMeter.measure(session, header)
+    const routeKey = `${target.provider}\0${target.model}`
+
+    // Invalidate prior refusal by route immediately before metadata resolution
+    // so a failing provider lookup on a new route still clears the old route's refusal.
+    const priorByRoute = declined.get(session)
+    if (priorByRoute !== undefined && priorByRoute.routeKey !== routeKey) {
+      declined.delete(session)
+    }
+
+    // Resolve model window metadata consistently for both triggers so window
+    // changes always invalidate prior refusals before early returns.
+    // On context-overflow, unavailable metadata still allows compaction to run.
+    let contextWindow: number | undefined
+    try {
+      const info = await ctx.llm.resolveModelInfo(target.provider, target.model, signal)
+      const resolved = info?.context?.contextWindow
+      contextWindow = typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0
+        ? resolved
+        : undefined
+    } catch (error) {
+      signal.throwIfAborted()
+      if (trigger !== 'context-overflow') throw error
+    }
+
+    const priorDeclined = declined.get(session)
+    if (priorDeclined !== undefined && priorDeclined.contextWindow !== contextWindow) {
+      declined.delete(session)
+    }
+
     let underPressure = trigger === 'context-overflow'
     if (!underPressure) {
-      const info = await ctx.llm.resolveModelInfo(target.provider, target.model, signal)
-      const contextWindow = info.context?.contextWindow
-      if (contextWindow === undefined || contextWindow <= 0) return null
+      if (contextWindow === undefined) return null
       underPressure = measurement.totalTokens >= Math.floor(contextWindow * AUTO_COMPACT_RATIO)
     }
     if (!underPressure) return null
-    const session = agent.session
-    if (declinedTokens !== undefined && measurement.totalTokens <= declinedTokens) return null
+
+    const currentDeclined = declined.get(session)
+    if (
+      currentDeclined !== undefined
+      && currentDeclined.routeKey === routeKey
+      && currentDeclined.contextWindow === contextWindow
+      && measurement.totalTokens <= currentDeclined.tokens
+    ) {
+      return null
+    }
     const startIndex = firstCompactableIndex(session)
     const endIndex = session.surface.nodes.length - 1
     if (startIndex > endIndex) return null
@@ -468,11 +504,11 @@ function createEngine(ctx: CompactionContext): Engine {
         measurement,
         shrinkCheck: true,
       })
-      declinedTokens = undefined
+      declined.delete(session)
       return result
     } catch (error) {
       if (error instanceof CompactionFailure && error.code === 'no-shrink') {
-        declinedTokens = measurement.totalTokens
+        declined.set(session, { tokens: measurement.totalTokens, routeKey, contextWindow })
         return null
       }
       throw error
@@ -485,6 +521,7 @@ function createEngine(ctx: CompactionContext): Engine {
     sourceCommandId?: string,
   ): Promise<CompactionResult | null> {
     signal.throwIfAborted()
+    declined.delete(agent.session)
     try {
       return agent.runMaintenance(async agentSignal => {
         const operationSignal = AbortSignal.any([agentSignal, signal])
@@ -499,11 +536,13 @@ function createEngine(ctx: CompactionContext): Engine {
           if (startIndex > endIndex) return null
           const cuts = balancedCuts(session)
           if (cuts[startIndex] !== true || cuts[endIndex + 1] !== true) return null
-          return await commit(agent, operationSignal, target, startIndex, endIndex, {
+          const result = await commit(agent, operationSignal, target, startIndex, endIndex, {
             owner: null,
             sourceCommandId,
             flush: true,
           })
+          declined.delete(session)
+          return result
         } catch (error) {
           if (agentSignal.aborted && operationSignal.reason === agentSignal.reason) {
             throw new CompactionFailure('cancelled', CANCELLED_MESSAGE, { cause: error })
