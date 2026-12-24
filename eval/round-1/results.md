@@ -1,8 +1,8 @@
 # Round 1 results
 
-One row per task, preset and model, filled from the four run files under
-`eval/runs/`. Numbers are copied from those files, and sums are labelled as
-sums. Where a run file does not record a number, the cell says `not recorded`.
+One row per task, preset and model, compiled from the four Round 1 capture logs
+(preserved in git history). Sums are labelled as sums. Where a run did not record
+a number, the cell says `not recorded`.
 
 ## Run metadata
 

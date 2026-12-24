@@ -2,7 +2,7 @@
 
 [简体中文](benchmark.zh-Hans.md)
 
-This report compares **Codex strict mode** against DSH's **Standard** preset on the same models. All tasks, runner scripts, and raw transcripts live under [eval/](../eval/).
+This report compares **Codex strict mode** against DSH's **Standard** preset on the same models. All tasks, runner scripts, and raw results live under [eval/](../eval/).
 
 Both rounds ran on the preset now called **Codex strict mode** (named **Codex-inspired** at the time of capture). The measurements below are verbatim from those runs.
 

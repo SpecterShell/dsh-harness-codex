@@ -210,3 +210,4 @@ jobs:
         with:
           persist-credentials: false
       - run: node .github/scripts/check-markdown-links.mjs
+      - run: node scripts/check-doc-sync.mjs
