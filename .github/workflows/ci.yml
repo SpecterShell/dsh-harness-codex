@@ -17,7 +17,7 @@ permissions:
 
 env:
   NODE_VERSION: '24'
-  DSH_VERSION: '0.3.0-rc.2'
+  DSH_VERSION: '0.3.0-rc.4'
 
 jobs:
   check:
@@ -66,6 +66,8 @@ jobs:
           CODEX_CHECKOUT: ${{ github.workspace }}/codex
         run: pnpm test
       - name: API proofs
+        env:
+          EXPECTED_DSH_VERSION: ${{ env.DSH_VERSION }}
         run: pnpm test:proofs
       - name: Pack and validate the archive
         id: pack
@@ -128,7 +130,7 @@ jobs:
           console.log(`Validated ${archive} (${files.size} files)`)
           NODE
           dsh_root="$(npm root -g)/@deepseek-ai/dsh"
-          node .github/scripts/verify-packed-consumer.mjs --archive "$archive" --dsh-root "$dsh_root"
+          EXPECTED_DSH_VERSION="${DSH_VERSION}" node .github/scripts/verify-packed-consumer.mjs --archive "$archive" --dsh-root "$dsh_root"
       - name: Upload the package artifact
         if: ${{ inputs.upload-artifact }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -186,6 +188,8 @@ jobs:
           CODEX_CHECKOUT: ${{ github.workspace }}/codex
         run: pnpm test
       - name: API proofs
+        env:
+          EXPECTED_DSH_VERSION: ${{ env.DSH_VERSION }}
         run: pnpm test:proofs
       - name: Verify packed ESM consumer
         shell: pwsh
@@ -198,6 +202,7 @@ jobs:
           if ($archives.Count -ne 1) { throw "Expected exactly 1 packed archive in $packDir, found $($archives.Count)" }
           $archive = $archives[0].FullName
           $dshRoot = Join-Path (npm root -g) '@deepseek-ai\dsh'
+          $env:EXPECTED_DSH_VERSION = $env:DSH_VERSION
           node .github/scripts/verify-packed-consumer.mjs --archive $archive --dsh-root $dshRoot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

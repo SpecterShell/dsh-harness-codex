@@ -102,7 +102,7 @@ pnpm build
 pnpm test
 ```
 
-Tests require an installed DSH host (for example, `npm install -g @deepseek-ai/dsh@0.3.0-rc.2`, or point `DSH_PACKAGE_ROOT` / `DSH_NATIVE_ANCHOR` at another installation). See [CONTRIBUTING.md](CONTRIBUTING.md) for local profile linking and benchmark setup.
+Tests require an installed DSH host (for example, `npm install -g @deepseek-ai/dsh@0.3.0-rc.4`, or point `DSH_PACKAGE_ROOT` / `DSH_NATIVE_ANCHOR` at another installation). See [CONTRIBUTING.md](CONTRIBUTING.md) for local profile linking and benchmark setup.
 
 ## License
 

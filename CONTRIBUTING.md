@@ -4,10 +4,10 @@ Bug reports and pull requests are welcome. Open an issue first for larger change
 
 ## Setup
 
-Requires Node.js 24.9 or later, pnpm, and DeepSeek Harness 0.3.0-rc.2:
+Requires Node.js 24.9 or later, pnpm, and DeepSeek Harness 0.3.0-rc.4:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.3.0-rc.2
+npm install -g @deepseek-ai/dsh@0.3.0-rc.4
 pnpm install
 pnpm build
 ```
@@ -17,7 +17,7 @@ pnpm build
 ```sh
 pnpm typecheck
 pnpm test          # unit and preset tests against the installed DSH host
-pnpm test:proofs   # DSH 0.3.0-rc.2 host contract proofs
+pnpm test:proofs   # DSH 0.3.x host contract proofs
 ```
 
 Tests locate DSH through `dsh` on `PATH`. Set `DSH_PACKAGE_ROOT` (path to `@deepseek-ai/dsh`) or `DSH_NATIVE_ANCHOR` (path to its `package.json`) to point at another installation, and set `CODEX_CHECKOUT` to a local Codex checkout to run upstream prompt/grammar parity checks. Tests spawn real local processes in temporary directories and make no LLM calls.
