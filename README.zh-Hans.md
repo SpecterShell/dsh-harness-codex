@@ -102,7 +102,7 @@ pnpm build
 pnpm test
 ```
 
-运行测试需要本机安装 DSH（例如 `npm install -g @deepseek-ai/dsh@0.3.0-rc.2`，或通过 `DSH_PACKAGE_ROOT` / `DSH_NATIVE_ANCHOR` 指向其他安装位置）。本地链接测试环境和评测说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+运行测试需要本机安装 DSH（例如 `npm install -g @deepseek-ai/dsh@0.3.0-rc.4`，或通过 `DSH_PACKAGE_ROOT` / `DSH_NATIVE_ANCHOR` 指向其他安装位置）。本地链接测试环境和评测说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可
 
