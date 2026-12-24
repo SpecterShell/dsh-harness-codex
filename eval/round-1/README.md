@@ -15,7 +15,6 @@ eval/round-1/
   results.md                  round-1 table to fill in while running tasks
   analysis.md                 round-1 comparison write-up
   verification.md             round-1 fail-before/pass-after record for the checks
-  runs/                       notes from the four round-1 slices
   tasks/<nn-slug>/            round-1 task directories
     task.md                   prompt to paste into a new session, verbatim
     fixture/                  starting repository
@@ -32,7 +31,7 @@ particular diff style. Task 07 also checks that an instruction from a nested
 ## Running one task by hand
 
 Use a separate DSH home and profile, as described under "Trying a local build"
-in [CONTRIBUTING.md](../CONTRIBUTING.md). Do not reuse the profile from
+in [CONTRIBUTING.md](../../CONTRIBUTING.md). Do not reuse the profile from
 day-to-day sessions, since global instructions and skills would change the
 result. For the ChatGPT rows, install `dsh-codex-subscription` in that profile
 and sign in first.
