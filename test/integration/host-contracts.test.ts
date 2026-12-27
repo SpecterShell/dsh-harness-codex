@@ -1,23 +1,35 @@
 /**
- * Phase 1 real-host semantic compatibility proofs against installed
- * `@deepseek-ai/dsh@0.3.0-rc.2` covering every host contract relied upon by
- * `dsh-harness-codex` and `dsh-harness-zcode`.
+ * Real-host semantic compatibility proofs against installed
+ * `@deepseek-ai/dsh` (0.3.x and 0.4.x) covering every host contract relied upon
+ * by `dsh-harness-codex`.
  */
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { native, nativeDependency, hostVersion, mount, mountSessions, createSession, temporary } from '../fixtures/native-host.ts'
+import vm from 'node:vm'
+import { native, nativeDependency, hostVersion, mount, mountSessions, createSession, registerAgent, temporary } from '../fixtures/native-host.ts'
 import type { HostValue } from '../fixtures/native-host.ts'
 import * as codexImage from '../../src/image.ts'
 
-// Module-scope host precondition: verify installed host is DSH 0.3.x (and exact
-// pinned version when EXPECTED_DSH_VERSION is set, as in CI).
+const semverMod = (await nativeDependency('semver')).default as {
+  satisfies(version: string, range: string, options?: { includePrerelease?: boolean }): boolean
+}
+const EXPECTED_DSH_RANGE = '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0'
+const EXPECTED_CORDIS_RANGE = '^4.1.0 || >=4.2.2-alpha.1 <5.0.0-0'
+
+// Module-scope host precondition: verify installed host is a supported DSH 0.3.x or 0.4.x
+// release (and exact pinned version when EXPECTED_DSH_VERSION is set, as in CI).
 function assertSupportedDshHost(version: string, expected = process.env.EXPECTED_DSH_VERSION): void {
-  assert.match(version, /^0\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/, `Semantic compatibility proofs require DSH 0.3.x host, found ${version}`)
+  assert.equal(
+    semverMod.satisfies(version, EXPECTED_DSH_RANGE),
+    true,
+    `Semantic compatibility proofs require DSH matching ${EXPECTED_DSH_RANGE}, found ${version}`,
+  )
   if (expected) {
     assert.equal(version, expected, `Semantic compatibility proofs require pinned DSH ${expected} host, found ${version}`)
   }
@@ -505,14 +517,18 @@ await test('real AgentLoop emits agent/request with same signal as primary llm/s
   host.llm.registerAdapter(['loop-test'], new LoopAdapter())
   const loopErrors: unknown[] = []
   host.on('agent/error', (err: unknown) => loopErrors.push(err))
-  // In DSH 0.3.0-rc.2, AgentLoop delegates request-error retry decisions to the
-  // `agent/request-error` waterfall. Retry STRICTLY when the actual failure code
-  // is `RATE_LIMIT` (never retrying arbitrary or misclassified errors), and assert
-  // the exact failure classification and retry count!
+  // AgentLoop delegates request recovery to `agent/request-error` on DSH 0.3.x
+  // and `agent/request-finish` on DSH 0.4.x. Retry STRICTLY when the actual failure
+  // code is `RATE_LIMIT` (never retrying arbitrary or misclassified errors), and
+  // assert the exact failure classification and retry count!
+  const isDsh04 = semverMod.satisfies(hostVersion, '>=0.4.0-alpha.3 <0.5.0-0')
+  const retryEvent = isDsh04 ? 'agent/request-finish' : 'agent/request-error'
   const requestErrorEvents: Array<{ code?: string; message?: string; decision: 'retry' | 'passthrough' }> = []
-  host.on('agent/request-error', async (payload: HostValue, next: () => Promise<unknown>) => {
-    const code = payload?.failure?.code ?? payload?.error?.code
-    const message = payload?.failure?.message ?? payload?.error?.message
+  host.on(retryEvent, async (payload: HostValue, next: () => Promise<unknown>) => {
+    if (isDsh04 && payload?.reason?.kind !== 'error') return next()
+    const failure = isDsh04 ? payload?.reason?.failure : (payload?.failure ?? payload?.error)
+    const code = failure?.code
+    const message = failure?.message
     if (code === 'RATE_LIMIT' && requestErrorEvents.filter(e => e.decision === 'retry').length === 0) {
       requestErrorEvents.push({ code, message, decision: 'retry' })
       return { kind: 'retry' }
@@ -650,7 +666,7 @@ await test('real AgentLoop emits agent/request with same signal as primary llm/s
   cancelMode = true
   agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Cancel active request' }], source: { kind: 'user' } }))
   await activeCancelEntered
-  agent.cancel()
+  agent.cancel({ kind: 'user' })
   await agent.whenIdle()
   assert.equal(activeCancelSignalAborted, true, 'active AgentLoop cancellation propagates AbortSignal into live adapter stream')
   assert.equal(attemptsAfterCancelStart, 1, 'cancelled active request must not trigger unintended retries')
@@ -745,10 +761,12 @@ await test('real AgentLoop emits agent/request with same signal as primary llm/s
     const ctrlRequestErrors: Array<{ code?: string; message?: string; decision: 'passthrough' }> = []
     const ctrlAgentErrors: unknown[] = []
     ctrlHost.on('agent/error', (err: unknown) => ctrlAgentErrors.push(err))
-    ctrlHost.on('agent/request-error', async (payload: HostValue, next: () => Promise<unknown>) => {
+    ctrlHost.on(retryEvent, async (payload: HostValue, next: () => Promise<unknown>) => {
+      if (isDsh04 && payload?.reason?.kind !== 'error') return next()
+      const failure = isDsh04 ? payload?.reason?.failure : (payload?.failure ?? payload?.error)
       ctrlRequestErrors.push({
-        code: payload?.failure?.code ?? payload?.error?.code,
-        message: payload?.failure?.message ?? payload?.error?.message,
+        code: failure?.code,
+        message: failure?.message,
         decision: 'passthrough',
       })
       return next()
@@ -891,24 +909,26 @@ await test('disk-backed JsonlSessionPersistence restores exact event sequence wi
   const disposed: HostValue[] = []
   host2.on('agent/disposed', (payload: HostValue) => disposed.push(payload))
   const agent = { id: restored.id, session: restored }
-  const unregister = await host2.agents.register(agent)
+  const unregister = await registerAgent(host2, agent)
   unregister()
   assert.equal(disposed.length, 1)
   assert.equal(disposed[0].agent, agent)
   assert.equal(disposed[0].agent.session, restored)
 })
 
-await test('package.json engines.dsh and exact peerDependencies semver-admit installed DSH 0.3.x host', async () => {
+await test('package.json engines.dsh and exact peerDependencies semver-admit installed DSH 0.3.x / 0.4.x host and Cordis', async t => {
   const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as {
     engines: { dsh: string }
     peerDependencies: Record<string, string>
   }
   const dshVersion = hostVersion
   assertSupportedDshHost(dshVersion)
-  assert.throws(() => assertSupportedDshHost('0.2.9'), /0\.3\.x/)
-  assert.throws(() => assertSupportedDshHost('0.4.0-alpha.1'), /0\.3\.x/)
-  assert.throws(() => assertSupportedDshHost('0.3.0-rc.1', '0.3.0-rc.4'), /0\.3\.0-rc\.4/)
-  const semver = (await nativeDependency('semver')).default
+  assert.throws(() => assertSupportedDshHost('0.2.9'), /0\.3\.0-rc\.1/)
+  assert.throws(() => assertSupportedDshHost('0.3.0-alpha.1'), /0\.3\.0-rc\.1/)
+  assert.throws(() => assertSupportedDshHost('0.4.0-alpha.2'), /0\.4\.0-alpha\.3/)
+  assert.throws(() => assertSupportedDshHost('0.5.0-alpha.1'), /0\.5\.0-0/)
+  assert.throws(() => assertSupportedDshHost('0.3.0-rc.1', '0.3.0-rc.5'), /0\.3\.0-rc\.5/)
+  const semver = semverMod
 
   const expectedPeers = [
     '@deepseek-ai/cordis',
@@ -928,18 +948,91 @@ await test('package.json engines.dsh and exact peerDependencies semver-admit ins
 
   const actualPeers = Object.keys(manifest.peerDependencies).sort()
   assert.deepEqual(actualPeers, expectedPeers, 'peerDependencies lists exact expected host packages')
-  assert.equal(manifest.engines.dsh, '>=0.3.0-rc.1 <0.4.0-0')
-  assert.equal(semver.satisfies(dshVersion, manifest.engines.dsh), true, 'default semver admission accepts rc.2')
+  assert.equal(manifest.engines.dsh, EXPECTED_DSH_RANGE)
+  assert.equal(semver.satisfies(dshVersion, manifest.engines.dsh), true, 'default semver admission accepts installed host')
   assert.equal(semver.satisfies(dshVersion, manifest.engines.dsh, { includePrerelease: true }), true)
+
+  const cordisRange = manifest.peerDependencies['@deepseek-ai/cordis']
+  assert.equal(cordisRange, EXPECTED_CORDIS_RANGE)
+  const { provenance } = await import('../fixtures/native-host.ts')
+  const peerShortNames = expectedPeers.map(peer => peer.slice('@deepseek-ai/'.length))
+  const resolvedPeers = await provenance([...peerShortNames, 'schemastery'])
+  const peerVersions = new Map(resolvedPeers.map(entry => [entry.name, entry.version]))
+  const hostCordisVersion = String(peerVersions.get('@deepseek-ai/cordis'))
+  const hostSchemasteryVersion = String(peerVersions.get('@deepseek-ai/schemastery'))
+  const pluginSchemasteryPkg = JSON.parse(readFileSync(realpathSync(createRequire(import.meta.url).resolve('@deepseek-ai/schemastery/package.json')), 'utf8')) as { version: string }
+  t.diagnostic(`DSH ${dshVersion} (host cordis ${hostCordisVersion}, host schemastery ${hostSchemasteryVersion}, plugin schemastery ${pluginSchemasteryPkg.version})`)
+
+  assert.equal(semver.satisfies(hostCordisVersion, cordisRange), true, `installed @deepseek-ai/cordis@${hostCordisVersion} must satisfy ${cordisRange} under default semver`)
+  for (const admitted of ['4.1.0', '4.2.1', '4.2.2-alpha.1', '4.2.2-alpha.4', '4.2.2', '4.3.0']) {
+    assert.equal(semver.satisfies(admitted, cordisRange), true, `cordis peer range must admit ${admitted}`)
+  }
+  for (const rejected of ['4.0.9', '5.0.0-alpha.1', '5.0.0']) {
+    assert.equal(semver.satisfies(rejected, cordisRange), false, `cordis peer range must reject ${rejected}`)
+  }
+
   for (const [name, range] of Object.entries(manifest.peerDependencies)) {
     if (!name.startsWith('@deepseek-ai/dsh-')) continue
-    assert.equal(range, '>=0.3.0-rc.1 <0.4.0-0', `${name} peer range string matches exact expected range`)
-    assert.equal(semver.satisfies(dshVersion, range), true, `${name} admits installed ${dshVersion} under default semver`)
-    assert.equal(semver.satisfies('0.3.0-rc.1', range), true)
-    assert.equal(semver.satisfies('0.3.0-rc.2', range), true)
-    assert.equal(semver.satisfies('0.3.5', range), true)
-    assert.equal(semver.satisfies('0.4.0-rc.1', range), false)
-    assert.equal(semver.satisfies('0.4.0-rc.1', range, { includePrerelease: true }), false)
-    assert.equal(semver.satisfies('0.2.9', range), false)
+    assert.equal(range, EXPECTED_DSH_RANGE, `${name} peer range string matches exact expected range`)
+    const actualPeerVersion = peerVersions.get(name)
+    assert.ok(actualPeerVersion, `expected resolved manifest version for ${name}`)
+    assert.equal(semver.satisfies(actualPeerVersion, range), true, `${name}@${actualPeerVersion} must satisfy ${range} under default semver`)
+    for (const admitted of ['0.3.0-rc.1', '0.3.0-rc.5', '0.3.5', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0', '0.4.1']) {
+      assert.equal(semver.satisfies(admitted, range), true, `${name} must admit ${admitted}`)
+    }
+    for (const rejected of ['0.2.9', '0.3.0-alpha.1', '0.4.0-alpha.2', '0.5.0-alpha.1', '0.5.0']) {
+      assert.equal(semver.satisfies(rejected, range), false, `${name} must reject ${rejected}`)
+    }
+    // Document node-semver prerelease rule vs DSH includePrerelease admission on 0.4.1-alpha.1.
+    assert.equal(semver.satisfies('0.4.1-alpha.1', range), false)
+    assert.equal(semver.satisfies('0.4.1-alpha.1', range, { includePrerelease: true }), true)
+    assert.equal(semver.satisfies('0.5.0-alpha.1', range, { includePrerelease: true }), false)
+  }
+
+  // Cordis associated-service key compatibility proof using the built client bundle's `inject` export.
+  // On DSH 0.4.x (Cordis 4.2.2-alpha.4 / 4.3.0), host registers `remote:session` and Cordis P19
+  // normalizes dotted `remote.session` lookups; on DSH 0.3.x, host registers `remote.session`.
+  const clientSource = await readFile(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  let clientEntry: { factory: (req: (name: string) => unknown) => { inject?: string[] } } | undefined
+  vm.runInNewContext(clientSource, {
+    window: { __ModuleLoader__: { load(entry: typeof clientEntry) { clientEntry = entry } } },
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  })
+  assert.ok(clientEntry, 'built lib/client.js must register with __ModuleLoader__')
+  const clientExports = clientEntry.factory((name: string) => {
+    if (name === 'react') return { createElement: () => null }
+    throw new Error(`unexpected client dependency: ${name}`)
+  })
+  assert.ok(Array.isArray(clientExports.inject), 'lib/client.js must export inject array')
+  assert.ok(clientExports.inject.includes('remote.session'), 'lib/client.js must keep dotted remote.session inject for 0.3.x + 0.4.x dual support')
+  const remoteInject = clientExports.inject.filter((key: string) => key === 'remote' || key.startsWith('remote.'))
+  const assocHost = new Context()
+  try {
+    const isCordis04 = semver.satisfies(hostCordisVersion, '>=4.2.2-alpha.1 <5.0.0-0')
+    const providerKey = isCordis04 ? 'remote:session' : 'remote.session'
+    const sessionApi = { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) }
+    assocHost.provide('remote', { session: sessionApi })
+    let activated = false
+    let resolvedCatalog = false
+    const pluginFiber = assocHost.plugin({
+      name: 'codex-client-remote-session-interop',
+      inject: remoteInject,
+      apply(ctx: HostValue) {
+        activated = true
+        resolvedCatalog = typeof ctx.get('remote')?.session?.modelCatalog === 'function'
+      },
+    })
+    await Promise.resolve()
+    assert.equal(activated, false, `negative control: plugin must wait for '${providerKey}' before activating`)
+    assocHost.provide(providerKey, sessionApi)
+    await pluginFiber.await()
+    assert.equal(activated, true, `dotted inject 'remote.session' must activate once host provides '${providerKey}'`)
+    assert.equal(resolvedCatalog, true, 'remote.session.modelCatalog must remain accessible')
+  } finally {
+    await assocHost.fiber.dispose()
   }
 })

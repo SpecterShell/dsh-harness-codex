@@ -32,9 +32,9 @@ To test an override without modifying the profile, pass `--patch` at startup: `d
 
 | Preset ID | Display name | Composition |
 | --- | --- | --- |
-| `codex` | Codex mode | Codex tools, `skill`, delegation group, and all non-overlapping host tools. |
-| `codex-strict` | Codex strict mode | Five Codex tools, `skill`, and delegation group, with all other host tools hidden. |
-| `codex-ptc` | Codex PTC | Codex tools and delegation group accessed through `run_code`. |
+| `codex` | Codex mode | Codex tools, `skill`, subagent tools, and all non-overlapping host tools. |
+| `codex-strict` | Codex strict mode | Five Codex tools, `skill`, and subagent tools, with all other host tools hidden. |
+| `codex-ptc` | Codex PTC | Codex tools and subagent tools accessed through `run_code`. |
 | `codex-creator` | Codex Creator | Codex mode tool surface plus Cordis inspection, plugin manager, and plugin market tools. |
 
 Codex PTC sets `complete: false` and `suppressHarnessContext: true` on `persona` so the PTC transport instructions and tool SDK render below the Codex prompt and DSH self-development contexts stay hidden. It also leaves `freeform-patch` disabled because PTC accepts only `run_code` as a direct call. Codex Creator sets `suppressHarnessContext: false` on `persona`, and enables plugin manager and market tools whenever the profile exposes a plugin context.
@@ -74,7 +74,9 @@ Toggling the free-form switch updates the active adapter live. Settings apply ac
 | `tool-cordis` | `@deepseek-ai/dsh-tool-cordis` | Exposes `cordis_inspect_list` and `cordis_inspect_query`. Codex Creator only. |
 | `tool-plugin-manager` | `@deepseek-ai/dsh-plugin-manager/tools` | Plugin management tools. Codex Creator only; active when `profileContext` exists. |
 | `tool-plugin-market` | `@deepseek-ai/dsh-plugin-market/tools` | Plugin market tools. Codex Creator only; active when `profileContext` exists. |
-| `delegation` | `cordis:group` | Standard DSH delegation group (`subagent`, `subagent_fork`, `workflow`), isolating `workflowEngine`. Mounted in all four presets. |
+| `tool-subagent-control` | `@deepseek-ai/dsh-tool-subagent-control` | Subagent control and messaging (`list_agents`, `send_message`, `wait_agent`). Mounted in all four presets. |
+| `tool-subagent` | `@deepseek-ai/dsh-tool-subagent` | Spawns subagents (`subagent`, `list_subagent_models`). Mounted in all four presets. |
+| `tool-subagent-fork` | `@deepseek-ai/dsh-tool-subagent` | Forks subagents (`subagent_fork`). Mounted in all four presets. |
 | `compaction` | `cordis:group` | Codex-style local compaction (`@spectershell/dsh-harness-codex/compaction`) and `/compact`, isolating `compaction`. Mounted in all four presets. |
 | `tool-registry-ptc` | `@deepseek-ai/dsh-tool-registry-ptc` | Routes all preset tools through `run_code`. Codex PTC only. |
 

@@ -12,7 +12,7 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { native, mount, mountSessions, createSession, temporary } from './fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, registerAgent, temporary } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
 import { readProjectInstructions } from '../src/instructions.ts'
 
@@ -116,7 +116,7 @@ async function harness(t: TestContext) {
     // The working-directory service asserts the Agent's owning fiber is live.
     ctx: { fiber: { assertActive: (): void => {} } },
   }
-  const remove = await host.agents.register(agent)
+  const remove = await registerAgent(host, agent)
   t.after(() => remove())
 
   /** Enter one step and commit the messages it decided, as the loop does. */

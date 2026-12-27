@@ -32,9 +32,9 @@
 
 | 预设 ID | 显示名称 | 组成 |
 | --- | --- | --- |
-| `codex` | Codex mode | Codex 工具、`skill`、委派组，以及所有不冲突的宿主工具。 |
-| `codex-strict` | Codex strict mode | 五个 Codex 工具、`skill` 和委派组，其余宿主工具隐藏。 |
-| `codex-ptc` | Codex PTC | 通过 `run_code` 调用 Codex 工具和委派组。 |
+| `codex` | Codex mode | Codex 工具、`skill`、子 Agent 工具，以及所有不冲突的宿主工具。 |
+| `codex-strict` | Codex strict mode | 五个 Codex 工具、`skill` 和子 Agent 工具，其余宿主工具隐藏。 |
+| `codex-ptc` | Codex PTC | 通过 `run_code` 调用 Codex 工具和子 Agent 工具。 |
 | `codex-creator` | Codex Creator | Codex mode 的工具集，加上 Cordis 查询、插件管理和插件市场工具。 |
 
 Codex PTC 在 `persona` 上设置了 `complete: false` 和 `suppressHarnessContext: true`，让 PTC 传输说明和工具 SDK 排在 Codex 提示词之后，同时隐藏 DSH 自开发运行时上下文；由于 PTC 只接受直接调用 `run_code`，`freeform-patch` 保持关闭。Codex Creator 在 `persona` 上设置 `suppressHarnessContext: false`，并在 profile 提供插件上下文时启用插件管理与插件市场工具。
@@ -74,7 +74,9 @@ Codex PTC 在 `persona` 上设置了 `complete: false` 和 `suppressHarnessConte
 | `tool-cordis` | `@deepseek-ai/dsh-tool-cordis` | 暴露 `cordis_inspect_list` 和 `cordis_inspect_query`，仅 Codex Creator。 |
 | `tool-plugin-manager` | `@deepseek-ai/dsh-plugin-manager/tools` | 插件管理工具，仅 Codex Creator；需要 `profileContext`。 |
 | `tool-plugin-market` | `@deepseek-ai/dsh-plugin-market/tools` | 插件市场工具，仅 Codex Creator；需要 `profileContext`。 |
-| `delegation` | `cordis:group` | DSH 标准委派组（`subagent`、`subagent_fork`、`workflow`），隔离 `workflowEngine`，四个预设均有挂载。 |
+| `tool-subagent-control` | `@deepseek-ai/dsh-tool-subagent-control` | 子 Agent 控制与消息工具（`list_agents`、`send_message`、`wait_agent`），四个预设均有挂载。 |
+| `tool-subagent` | `@deepseek-ai/dsh-tool-subagent` | 派生子 Agent（`subagent`、`list_subagent_models`），四个预设均有挂载。 |
+| `tool-subagent-fork` | `@deepseek-ai/dsh-tool-subagent` | 分叉子 Agent（`subagent_fork`），四个预设均有挂载。 |
 | `compaction` | `cordis:group` | Codex 风格本地压缩（`@spectershell/dsh-harness-codex/compaction`）与 `/compact`，隔离 `compaction`，四个预设均有挂载。 |
 | `tool-registry-ptc` | `@deepseek-ai/dsh-tool-registry-ptc` | 将全部工具收口到 `run_code`，仅 Codex PTC。 |
 
