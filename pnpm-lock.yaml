@@ -209,8 +209,8 @@ importers:
         specifier: ~3.20.1
         version: 3.20.1
       diff:
-        specifier: 9.0.0
-        version: 9.0.0
+        specifier: 10.0.1
+        version: 10.0.1
     devDependencies:
       '@types/diff':
         specifier: ^8.0.0
@@ -755,9 +755,8 @@ packages:
   defu@6.1.7:
     resolution: {integrity: sha512-7z22QmUWiQ/2d0KkdYmANbRUVABpZ9SNYyH5vx6PZ+nE5bcC0l7uFvEfHlyld/HcGBFTL536ClDt3DEcSlEJAQ==}
 
-  diff@9.0.0:
-    resolution: {integrity: sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==}
-    engines: {node: '>=0.3.1'}
+  diff@10.0.1:
+    resolution: {integrity: sha512-fWUzbsVHDNoW/++dd0s3nrRiidk2uU12VJYV+km5D1KrDmYeBytG2aNcdHQqB/M2dHGBtrKAV2/sFVCvk1392w==}
 
   empathic@2.1.0:
     resolution: {integrity: sha512-AnfC1ATldl49/cvZdLPDjBfrRNwbDO05aibiOtzQu3qtlbJtomNLhF30HEtn/7iBz50dlMECqATo3fG0LrdEgw==}
@@ -1204,7 +1203,7 @@ snapshots:
 
   '@types/diff@8.0.0':
     dependencies:
-      diff: 9.0.0
+      diff: 10.0.1
 
   '@types/node@26.6.12':
     dependencies:
@@ -1301,7 +1300,7 @@ snapshots:
 
   defu@6.1.7: {}
 
-  diff@9.0.0: {}
+  diff@10.0.1: {}
 
   empathic@2.1.0: {}
 
