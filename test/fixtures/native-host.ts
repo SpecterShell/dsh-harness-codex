@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFile, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -109,10 +110,24 @@ async function installedAnchor(): Promise<string | undefined> {
 const anchor = process.env.DSH_NATIVE_ANCHOR ?? await installedAnchor()
 assert.ok(anchor !== undefined, english.errors.anchor)
 assert.ok(isAbsolute(anchor), english.errors.anchor)
-const hostManifest = JSON.parse(await readFile(anchor, 'utf8')) as { version?: unknown }
-assert.match(String(hostManifest.version), /^0\.3\./, `${english.errors.version} (found ${String(hostManifest.version)})`)
+const canonicalAnchor = realpathSync(anchor)
+const hostManifest = JSON.parse(await readFile(canonicalAnchor, 'utf8')) as { version?: unknown }
 export const hostVersion = String(hostManifest.version)
-const require = createRequire(anchor)
+const require = createRequire(canonicalAnchor)
+const semver = require('semver') as { satisfies(version: string, range: string, options?: { includePrerelease?: boolean }): boolean }
+const SUPPORTED_HOST_RANGE = '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0'
+assert.equal(
+  semver.satisfies(hostVersion, SUPPORTED_HOST_RANGE),
+  true,
+  `${english.errors.version} (found ${hostVersion})`,
+)
+if (process.env.EXPECTED_DSH_VERSION) {
+  assert.equal(
+    hostVersion,
+    process.env.EXPECTED_DSH_VERSION,
+    `Expected exact DSH ${process.env.EXPECTED_DSH_VERSION} host, found ${hostVersion}`,
+  )
+}
 
 /** Import a public native entry without private subpath access or live mounting. */
 export async function native(name: string): Promise<NativeModule> {
@@ -124,7 +139,7 @@ export async function nativeDependency(name: string): Promise<NativeModule> {
   return import(pathToFileURL(require.resolve(name)).href)
 }
 
-/** Mount DSH 0.3.x SessionStore and in-memory PersistedSessionDataService. */
+/** Mount DSH 0.3.x / 0.4.x SessionStore and in-memory PersistedSessionDataService. */
 export async function mountSessions(ctx: MountableContext): Promise<void> {
   const { SessionStore } = await native('dsh-session-store')
   const { PersistedSessionDataService } = await native('dsh-session-data-persisted')
@@ -132,7 +147,7 @@ export async function mountSessions(ctx: MountableContext): Promise<void> {
   await mount(ctx, PersistedSessionDataService)
 }
 
-/** Create, enter, and announce a live Session in DSH 0.3.x. */
+/** Create, enter, and announce a live Session in DSH 0.3.x / 0.4.x. */
 export async function createSession(
   ctx: HostValue,
   id: string = randomUUID(),
@@ -144,6 +159,25 @@ export async function createSession(
   ctx.sessions.enter(session)
   ctx.sessions.announce(session)
   return session
+}
+
+/** Register a synthetic Agent with DSH 0.3.x (`register`) or 0.4.x (`enter` + `announce`). */
+export async function registerAgent(
+  ctx: HostValue,
+  agent: HostValue,
+  source: 'startup' | 'resume' | 'clear' | 'compact' = 'startup',
+): Promise<() => void> {
+  if (typeof ctx.agents.register === 'function') {
+    return await ctx.agents.register(agent)
+  }
+  const remove = ctx.agents.enter(agent)
+  try {
+    await ctx.agents.announce(agent, source)
+  } catch (error) {
+    remove()
+    throw error
+  }
+  return remove
 }
 
 /** Mount DSH 0.3.x ToolsService with its native root registry. */

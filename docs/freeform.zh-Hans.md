@@ -70,7 +70,7 @@ rules:
 
 ## 注意事项
 
-DSH 目前尚未提供公开的自定义工具 Schema 接口，桥接通过修改 DSH 内部 pi-ai 适配器的两个方法实现（已在 DSH 0.3.0-rc.2 的 `@deepseek-ai/dsh-llm-pi-ai` 上验证）。若后续 DSH 版本改动了这两个方法，桥接会打印告警并回退为普通 JSON 函数工具。
+DSH 目前尚未提供公开的自定义工具 Schema 接口，桥接通过修改 DSH 内部 pi-ai 适配器的两个方法实现（已在 DSH `0.3.0-rc.4`、`0.4.0-alpha.3` 与 `0.4.0-rc.1` 的 `@deepseek-ai/dsh-llm-pi-ai` 上验证）。若后续 DSH 版本改动了这两个方法，桥接会打印告警并回退为普通 JSON 函数工具。
 
 ChatGPT 订阅路由已经实测通过，Azure Responses 路由尚未实测。
 

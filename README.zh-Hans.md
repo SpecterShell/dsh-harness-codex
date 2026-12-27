@@ -13,7 +13,7 @@
 dsh plugin --profile web add @spectershell/dsh-harness-codex
 ```
 
-安装完成后重启 DSH，新建会话时即可选择 **Codex mode**、**Codex strict mode**、**Codex PTC** 和 **Codex Creator**。要求 DSH `>=0.3.0-rc.1 <0.4.0-0` 和 Node.js 24.9 及以上版本。
+安装完成后重启 DSH，新建会话时即可选择 **Codex mode**、**Codex strict mode**、**Codex PTC** 和 **Codex Creator**。要求 DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0` 和 Node.js 24.9 及以上版本。
 
 ## 功能
 
@@ -21,9 +21,9 @@ dsh plugin --profile web add @spectershell/dsh-harness-codex
 
 | 预设 | 说明 |
 | --- | --- |
-| **Codex mode** | Codex 工具集加上不冲突的宿主工具。<ul><li>隐藏与 Codex 重复的内置工具（`read`、`write`、`edit`、`glob`、`grep`、`read_image`、`bash`、`pwsh`、`todo_write`）</li><li>其他宿主工具和第三方插件工具正常保留</li><li>带有 `skill` 以及用于委派的子 Agent、消息和工作流工具</li></ul> |
-| **Codex strict mode** | 默认仅暴露五个 Codex 工具、`skill` 和委派工具。<ul><li>五个 Codex 工具，外加加载内置技能的 `skill` 工具</li><li>隐藏 profile 中其他插件注册的工具（可在 `surfaceAllow` 中额外放行）</li><li>带有用于委派的子 Agent、消息和工作流工具</li></ul> |
-| **Codex PTC** | 通过 `run_code` 调用同一套 Codex 工具。<ul><li>模型只能直接调用 `run_code`，其余 Codex 工具和委派工具（`subagent`、`subagent_fork`、`workflow`）在程序内调用</li><li>persona 设置 `complete: false`，让 PTC 传输说明和工具 SDK 排在提示词之后，同时继续隐藏 DSH 自开发运行时上下文</li><li>free-form 补丁桥保持关闭，因为 PTC 只允许直接调用 `run_code`</li></ul> |
+| **Codex mode** | Codex 工具集加上不冲突的宿主工具。<ul><li>隐藏与 Codex 重复的内置工具（`read`、`write`、`edit`、`glob`、`grep`、`read_image`、`bash`、`pwsh`、`todo_write`）</li><li>其他宿主工具和第三方插件工具正常保留</li><li>带有 `skill` 以及子 Agent 委派与消息工具</li></ul> |
+| **Codex strict mode** | 默认仅暴露五个 Codex 工具、`skill` 和子 Agent 委派工具。<ul><li>五个 Codex 工具，外加加载内置技能的 `skill` 工具</li><li>隐藏 profile 中其他插件注册的工具（可在 `surfaceAllow` 中额外放行）</li><li>带有子 Agent 委派与消息工具</li></ul> |
+| **Codex PTC** | 通过 `run_code` 调用同一套 Codex 工具。<ul><li>模型只能直接调用 `run_code`，其余 Codex 工具和子 Agent 工具（`subagent`、`subagent_fork`）在程序内调用</li><li>persona 设置 `complete: false`，让 PTC 传输说明和工具 SDK 排在提示词之后，同时继续隐藏 DSH 自开发运行时上下文</li><li>free-form 补丁桥保持关闭，因为 PTC 只允许直接调用 `run_code`</li></ul> |
 | **Codex Creator** | 在 Codex mode 的工具集基础上加入 DSH 插件开发工具。<ul><li>增加 `cordis_inspect_list` 和 `cordis_inspect_query` 用于运行时检查</li><li>profile 提供插件上下文时启用插件管理和插件市场工具</li><li>保留 DSH 自开发运行时上下文（`suppressHarnessContext: false`）</li></ul> |
 
 四个预设都会正常加载用户级和项目级的 `AGENTS.md`。
@@ -102,7 +102,7 @@ pnpm build
 pnpm test
 ```
 
-运行测试需要本机安装 DSH（例如 `npm install -g @deepseek-ai/dsh@0.3.0-rc.4`，或通过 `DSH_PACKAGE_ROOT` / `DSH_NATIVE_ANCHOR` 指向其他安装位置）。本地链接测试环境和评测说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+运行测试需要本机安装 DSH（例如 `npm install -g @deepseek-ai/dsh@0.3.0-rc.5` 或 `@deepseek-ai/dsh@0.4.0-alpha.3`，或通过 `DSH_PACKAGE_ROOT` / `DSH_NATIVE_ANCHOR` 指向其他安装位置）。本地链接测试环境和评测说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可
 

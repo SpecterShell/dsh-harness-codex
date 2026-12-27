@@ -23,7 +23,7 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { native, mount, mountSessions, createSession, temporary } from './fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, registerAgent, temporary } from './fixtures/native-host.ts'
 import type { HostValue } from './fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
@@ -63,8 +63,6 @@ const pluginMarketTools = await native('dsh-plugin-market/tools')
 const { SubagentRuntime } = await native('dsh-subagent')
 const subagentSpawn = await native('dsh-subagent-spawn-in-process')
 const subagentFork = await native('dsh-subagent-fork-in-process')
-const workflowPtc = await native('dsh-workflow-ptc')
-const toolWorkflow = await native('dsh-tool-workflow')
 const toolSubagentControl = await native('dsh-tool-subagent-control')
 const toolSubagent = await native('dsh-tool-subagent')
 const NodePtcRuntime = (await native('dsh-ptc-runtime-node')).default
@@ -88,8 +86,8 @@ const CODEX_TOOLS = ['apply_patch', 'exec_command', 'update_plan', 'view_image',
 /** The skill loader the three non-PTC presets add beside the Codex tools. */
 const SKILL_TOOLS = ['skill']
 
-/** The delegation group every preset mounts. */
-const DELEGATION_TOOLS = ['list_agents', 'list_subagent_models', 'send_message', 'subagent', 'subagent_fork', 'wait_agent', 'workflow']
+/** The subagent delegation rows every preset mounts. */
+const DELEGATION_TOOLS = ['list_agents', 'list_subagent_models', 'send_message', 'subagent', 'subagent_fork', 'wait_agent']
 
 /** The Creator preset's additions: read-only Cordis inspection and the skill loader. */
 const CREATOR_TOOLS = [
@@ -138,9 +136,15 @@ function builtinRows(rows: PresetRow[], bindings: Map<string, string>): PresetRo
 }
 
 await test('the codex presets expose the Codex tools and their own additions to their Agents', { timeout: 30000 }, async t => {
-  const root = await temporary(t)
   const host = new Context()
-  t.after(() => host.fiber.dispose())
+  const teardowns: Array<() => unknown> = []
+  t.after(async () => {
+    for (const cleanup of teardowns.reverse()) {
+      await cleanup()
+    }
+    await host.fiber.dispose()
+  })
+  const root = await temporary(t)
 
   // Real Loader and the real registry/service tree, as a profile composes them.
   const loaderFiber = host.plugin(Loader, { baseUrl: import.meta.url })
@@ -173,8 +177,6 @@ await test('the codex presets expose the Codex tools and their own additions to 
     ['@deepseek-ai/dsh-plugin-market/tools', 'plugin-market-tools'],
     ['@deepseek-ai/dsh-tool-subagent-control', 'tool-subagent-control'],
     ['@deepseek-ai/dsh-tool-subagent', 'tool-subagent'],
-    ['@deepseek-ai/dsh-workflow-ptc', 'workflow-ptc'],
-    ['@deepseek-ai/dsh-tool-workflow', 'tool-workflow'],
     ['@deepseek-ai/dsh-tool-registry-ptc', 'tool-registry-ptc'],
   ])
   const modules = new Map([
@@ -200,8 +202,6 @@ await test('the codex presets expose the Codex tools and their own additions to 
     ['plugin-market-tools', pluginMarketTools],
     ['tool-subagent-control', toolSubagentControl],
     ['tool-subagent', toolSubagent],
-    ['workflow-ptc', workflowPtc],
-    ['tool-workflow', toolWorkflow],
     ['tool-registry-ptc', toolRegistryPtc],
   ])
   for (const [name, module] of modules) loader.builtins[name] = module
@@ -243,7 +243,7 @@ await test('the codex presets expose the Codex tools and their own additions to 
   await mount(host, subagentFork, { providerName: 'fork' })
   await mount(host, SandboxPolicyService, { mode: 'danger-full-access', workspaceRoot: root })
   await mount(host, LocalSandboxProvider)
-  await mount(host, NodePtcRuntime, { executionMode: 'per-call' })
+  await mount(host, NodePtcRuntime)
   // The real compaction engine needs a provider to exist; no request is made.
   await mount(host, {
     name: 'preset-test-llm',
@@ -287,16 +287,24 @@ await test('the codex presets expose the Codex tools and their own additions to 
 
   /** A host tool present before the preset mounts, as `working_directory` is. */
   const removeWorkingDirectory = host.tools.register(hostTool('working_directory'))
-  t.after(() => removeWorkingDirectory())
+  teardowns.push(() => removeWorkingDirectory())
   assert.ok(host.tools.get('working_directory'), 'the early host tool is registered')
+
+  // Positive control for workflow removal: even when a 0.3.x host exposes `workflow`,
+  // codex-strict masks it, and none of the presets register `workflow` themselves.
+  const removeHostWorkflow = host.tools.register(hostTool('workflow'))
+  assert.ok(host.tools.get('workflow'), 'positive control: host workflow tool exists before preset isolation')
 
   // The preset's plugin rows register their tools in the preset's own scope.
   const lease = await presets.acquireScope('codex-strict')
-  t.after(() => lease[Symbol.asyncDispose]())
+  teardowns.push(() => lease[Symbol.asyncDispose]())
 
   /** A host tool added after the preset mounts, including a skill-shaped name. */
   const removeSkill = host.tools.register(hostTool('skill'))
-  t.after(() => removeSkill())
+  teardowns.push(() => removeSkill())
+  assert.equal(host.tools.get('workflow', lease.key), undefined, 'codex-strict hides host-registered workflow tool')
+  removeHostWorkflow()
+  assert.equal(host.tools.get('workflow'), undefined)
   assert.deepEqual(
     host.tools.getAll(lease.key).map((tool: HostValue) => tool.name).sort(),
     [...CODEX_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS].sort(),
@@ -319,8 +327,8 @@ await test('the codex presets expose the Codex tools and their own additions to 
         agent.ctx = scope.ctx
       },
     })
-    const remove = await host.agents.register(agent)
-    t.after(() => remove())
+    const remove = await registerAgent(host, agent)
+    teardowns.push(() => remove())
     return agent
   }
 
@@ -502,14 +510,14 @@ await test('the codex presets expose the Codex tools and their own additions to 
   for (const name of deniedPtcTools) {
     if (!host.tools.get(name)) {
       const disposeDenied = host.tools.register(hostTool(name))
-      t.after(() => disposeDenied())
+      teardowns.push(() => disposeDenied())
     }
   }
   const excludedPtcTools = [...deniedPtcTools, 'skill']
 
   const removeHarnessCtx = host.systemPrompt.context({ name: 'harness:source', order: 200, text: 'DSH checkout', interpolate: false })
   const removeWebCtx = host.systemPrompt.context({ name: 'app:web-surface', order: 210, text: 'DSH web', interpolate: false })
-  t.after(() => { removeHarnessCtx(); removeWebCtx() })
+  teardowns.push(() => { removeHarnessCtx(); removeWebCtx() })
 
   const ptcAgent = await createAgent('preset-test-ptc')
   await presets.mount(ptcAgent.ctx, 'codex-ptc')
@@ -520,17 +528,43 @@ await test('the codex presets expose the Codex tools and their own additions to 
   assert.ok(!ptcContextNames.includes('harness:source'), 'codex-ptc suppresses harness:source')
   assert.ok(!ptcContextNames.includes('app:web-surface'), 'codex-ptc suppresses app:web-surface')
   const ptcPromptText = renderPrompt(ptcAssembly)
+  const expectedPtcSdkTools = [...CODEX_TOOLS, ...DELEGATION_TOOLS, 'mcp__demo__search', 'web_search', 'working_directory'].sort()
   const toolArgsMapMatch = /interface ToolArgsMap \{([\s\S]*?)\n\}/u.exec(ptcPromptText)
-  assert.ok(toolArgsMapMatch, 'PTC prompt must declare interface ToolArgsMap SDK bindings')
-  const toolArgsMapBody = toolArgsMapMatch[1]!
-  const declaredSdkTools = [...toolArgsMapBody.matchAll(/^ {2}([A-Za-z0-9_]+):/gmu)].map(m => m[1]!).sort()
-  assert.deepEqual(
-    declaredSdkTools,
-    [...CODEX_TOOLS, ...DELEGATION_TOOLS, 'mcp__demo__search', 'web_search', 'working_directory'].sort(),
-    'PTC ToolArgsMap must match the exact approved transport capability matrix (omitting all 9 denied tools and skill)',
-  )
-  for (const excludedTool of excludedPtcTools) {
-    assert.doesNotMatch(toolArgsMapBody, new RegExp(`^\\s+${excludedTool}:`, 'mu'), `PTC ToolArgsMap omits excluded tool ${excludedTool}`)
+  if (toolArgsMapMatch) {
+    const toolArgsMapBody = toolArgsMapMatch[1]!
+    const declaredSdkTools = [...toolArgsMapBody.matchAll(/^ {2}([A-Za-z0-9_]+):/gmu)].map(m => m[1]!).sort()
+    assert.deepEqual(
+      declaredSdkTools,
+      expectedPtcSdkTools,
+      'PTC ToolArgsMap must match the exact approved transport capability matrix (omitting all 9 denied tools and skill)',
+    )
+    for (const excludedTool of excludedPtcTools) {
+      assert.doesNotMatch(toolArgsMapBody, new RegExp(`^\\s+${excludedTool}:`, 'mu'), `PTC ToolArgsMap omits excluded tool ${excludedTool}`)
+    }
+  } else {
+    const bindingPattern = /^tools\.([A-Za-z0-9_]+):\s*\(args:(?!\s*never\b)\s*\S/gmu
+    assert.deepEqual([...('tools.bad: (args: never) => Promise<void>').matchAll(bindingPattern)], [], 'PTC SDK regex must reject args: never')
+    assert.deepEqual([...('tools.bad: (args:never) => Promise<void>').matchAll(bindingPattern)], [], 'PTC SDK regex must reject args:never')
+    const headings = [...ptcPromptText.matchAll(/^Available `run_code` tool `([^`]+)`:$/gmu)].map(m => m[1]!).sort()
+    const bindings = [...ptcPromptText.matchAll(bindingPattern)].map(m => m[1]!).sort()
+    assert.ok(headings.length > 0 && bindings.length > 0, 'PTC prompt must declare SDK bindings (ToolArgsMap or tools.<name> signatures)')
+    assert.deepEqual(headings, bindings, 'PTC prompt headings and tools.<name> signatures must match')
+    assert.deepEqual(
+      bindings,
+      expectedPtcSdkTools,
+      'PTC SDK bindings must match the exact approved transport capability matrix (omitting all 9 denied tools and skill)',
+    )
+    for (const allowedName of CODEX_TOOLS) {
+      assert.match(
+        ptcPromptText,
+        new RegExp(`^tools\\.${allowedName}:\\s*\\(args:\\s*\\{`, 'mu'),
+        `PTC SDK declares object-shaped args for permitted Codex tool ${allowedName}`,
+      )
+    }
+    for (const excludedTool of excludedPtcTools) {
+      assert.doesNotMatch(ptcPromptText, new RegExp(`^Available \`run_code\` tool \`${excludedTool}\`:$`, 'mu'), `PTC SDK omits heading for ${excludedTool}`)
+      assert.doesNotMatch(ptcPromptText, new RegExp(`^\\s*tools\\.${excludedTool}:`, 'mu'), `PTC SDK omits signature for ${excludedTool}`)
+    }
   }
   assert.deepEqual(ptcAssembly.tools.map((tool: HostValue) => tool.name), ['run_code'])
 

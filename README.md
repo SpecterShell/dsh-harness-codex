@@ -13,7 +13,7 @@ An agent preset bundle for [DeepSeek Harness](https://github.com/deepseek-ai/dee
 dsh plugin --profile web add @spectershell/dsh-harness-codex
 ```
 
-Restart DSH after installation. New sessions then offer **Codex mode**, **Codex strict mode**, **Codex PTC**, and **Codex Creator**. Requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 24.9 or later.
+Restart DSH after installation. New sessions then offer **Codex mode**, **Codex strict mode**, **Codex PTC**, and **Codex Creator**. Requires DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0` and Node.js 24.9 or later.
 
 ## Features
 
@@ -21,9 +21,9 @@ Restart DSH after installation. New sessions then offer **Codex mode**, **Codex 
 
 | Preset | Description |
 | --- | --- |
-| **Codex mode** | The Codex tool set alongside non-overlapping host tools. <ul><li>Hides built-ins duplicated by Codex (`read`, `write`, `edit`, `glob`, `grep`, `read_image`, `bash`, `pwsh`, `todo_write`)</li><li>Keeps all other host and third-party plugin tools visible</li><li>Includes `skill` plus subagents, messaging, and workflows for delegation</li></ul> |
-| **Codex strict mode** | By default, exposes the five Codex tools, `skill`, and delegation tools. <ul><li>Five Codex tools plus the `skill` loader for bundled skills</li><li>Hides all other profile plugin tools unless added to `surfaceAllow`</li><li>Includes subagents, messaging, and workflows for delegation</li></ul> |
-| **Codex PTC** | Exposes the Codex tool set inside `run_code`. <ul><li>`run_code` is the only direct tool call; every Codex tool and delegation helper (`subagent`, `subagent_fork`, `workflow`) runs inside the program</li><li>Sets `complete: false` on the persona so the PTC transport instructions and tool SDK render below it, keeping DSH self-development contexts hidden</li><li>Keeps the free-form patch bridge off because PTC accepts only `run_code` directly</li></ul> |
+| **Codex mode** | The Codex tool set alongside non-overlapping host tools. <ul><li>Hides built-ins duplicated by Codex (`read`, `write`, `edit`, `glob`, `grep`, `read_image`, `bash`, `pwsh`, `todo_write`)</li><li>Keeps all other host and third-party plugin tools visible</li><li>Includes `skill` plus subagent delegation and messaging tools</li></ul> |
+| **Codex strict mode** | By default, exposes the five Codex tools, `skill`, and subagent delegation tools. <ul><li>Five Codex tools plus the `skill` loader for bundled skills</li><li>Hides all other profile plugin tools unless added to `surfaceAllow`</li><li>Includes subagent delegation and messaging tools</li></ul> |
+| **Codex PTC** | Exposes the Codex tool set inside `run_code`. <ul><li>`run_code` is the only direct tool call; every Codex tool and subagent helper (`subagent`, `subagent_fork`) runs inside the program</li><li>Sets `complete: false` on the persona so the PTC transport instructions and tool SDK render below it, keeping DSH self-development contexts hidden</li><li>Keeps the free-form patch bridge off because PTC accepts only `run_code` directly</li></ul> |
 | **Codex Creator** | Combines the Codex mode tool surface with DSH plugin-authoring tools. <ul><li>Adds `cordis_inspect_list` and `cordis_inspect_query` for runtime inspection</li><li>Adds plugin manager and plugin market tools when the profile provides a plugin context</li><li>Keeps DSH self-development runtime contexts visible (`suppressHarnessContext: false`)</li></ul> |
 
 User-level and project-level `AGENTS.md` files apply in all four presets.
@@ -102,7 +102,7 @@ pnpm build
 pnpm test
 ```
 
-Tests require an installed DSH host (for example, `npm install -g @deepseek-ai/dsh@0.3.0-rc.4`, or point `DSH_PACKAGE_ROOT` / `DSH_NATIVE_ANCHOR` at another installation). See [CONTRIBUTING.md](CONTRIBUTING.md) for local profile linking and benchmark setup.
+Tests require an installed DSH host (for example, `npm install -g @deepseek-ai/dsh@0.3.0-rc.5` or `@deepseek-ai/dsh@0.4.0-alpha.3`, or point `DSH_PACKAGE_ROOT` / `DSH_NATIVE_ANCHOR` at another installation). See [CONTRIBUTING.md](CONTRIBUTING.md) for local profile linking and benchmark setup.
 
 ## License
 

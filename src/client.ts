@@ -37,4 +37,6 @@ export function apply(ctx: ClientContext): void {
   applyToolviews(ctx)
 }
 
+// Keep dotted `remote.session` while dual-supporting DSH 0.3.x (Cordis 4.2.1 requires `.`)
+// and DSH 0.4.x (Cordis 4.2.2-alpha.4 / 4.3.0 normalizes `.` -> `:` via compatibility patch P19).
 export const inject = ['locale', 'slots', 'configForms', 'remote', 'remote.session']
