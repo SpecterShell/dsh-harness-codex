@@ -2,20 +2,21 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-12-19
+## [0.4.0] - 2026-12-27
 
 ### Added
 
-- Support for DeepSeek Harness `0.3.0` (`engines.dsh: >=0.3.0-rc.1 <0.4.0-0`), including DSH `0.3.0-rc.2` host contract proofs and packed consumer verification on Linux and Windows CI.
+- Support for DeepSeek Harness `0.3.x` and `0.4.x` (`engines.dsh: >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0`, `@deepseek-ai/cordis` `^4.1.0 || >=4.2.2-alpha.1 <5.0.0-0`), with host contract tests and packed consumer verification on Linux and Windows CI against DSH `0.3.0-rc.5`, `0.4.0-alpha.3`, and `0.4.0-rc.1`.
 - Windows interactive shell execution support for `exec_command` and `write_stdin` via `node-pty` / ConPTY with unified idempotent teardown and pipe fallback.
-- Upstream Codex parity coverage across `exec_command`, `write_stdin`, `apply_patch`, `update_plan`, `view_image`, instructions, compaction, and persona prompts.
+- Upstream Codex parity coverage across `exec_command`, `write_stdin`, `apply_patch`, `update_plan`, `view_image`, instructions, compaction, and persona prompts, plus automated contract and doc-sync guards.
 
 ### Changed
 
+- **Breaking change:** All four presets now load the subagent control, spawn, and fork tools directly (`@deepseek-ai/dsh-tool-subagent-control`, `@deepseek-ai/dsh-tool-subagent`, `@deepseek-ai/dsh-tool-subagent-fork`). The `workflow` tool and `delegation` configuration group have been removed, including on DSH `0.3.x`. Update any custom patches that target `delegation`.
 - Decoupled the browser bundle (`lib/client.js`) from `@deepseek-ai/dsh-client-ui-primitives` with self-owned, prefix-scoped settings controls and conversation toolviews (`TerminalBlock`, `DiffBlock`, `Tag`, `TextShimmer`, inline outline icons) using DSH theme tokens (`--dsw-alias-*`), so `lib/client.js` requires only `react`.
-- Updated tool surface restriction to use DSH 0.3.0's `ctx.tools.names().restrictable`, while keeping `run_code` accessible in `codex-ptc`.
-- Updated compaction, instructions, and image reading to align with DSH 0.3.0 APIs (`ctx.fs.readByteRange()`, `ctx.llm.resolveModelInfo()`, `agent/disposed`).
-- Optimized hot paths in freeform rule compilation caching, output truncation/line counting, and patch sequence matching.
+- Updated tool surface restriction to use DSH's `ctx.tools.names().restrictable`, while keeping `run_code` accessible in `codex-ptc`.
+- Updated compaction, instructions, and image reading to align with DSH 0.3.x / 0.4.x APIs (`ctx.fs.readByteRange()`, `ctx.llm.resolveModelInfo()`, `agent/disposed`).
+- Optimized hot paths in freeform rule compilation caching, output truncation/line counting, and patch sequence matching, and refreshed the bundled model catalog and docs.
 
 ### Fixed
 
